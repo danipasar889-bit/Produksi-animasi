@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Pipeline paralel 20 server Universal (stickman-3d, Remotion, Custom) via Gemini + ElevenLabs."""
+"""Pipeline paralel 20 server Universal: stickman-3d, Remotion (+Three.js), Three.js, Blender, Python."""
 
 from __future__ import annotations
 
@@ -140,31 +140,84 @@ def extract_json(raw: str) -> dict:
         return json.loads(m.group(0))
 
 
+def _read_skill_docs_lower() -> str:
+    parts: list[str] = []
+    if (ROOT / "SKILL.md").exists():
+        parts.append((ROOT / "SKILL.md").read_text(encoding="utf-8", errors="ignore")[:25000])
+    ref_dir = ROOT / "references"
+    if ref_dir.exists():
+        for md in sorted(ref_dir.rglob("*.md"))[:6]:
+            parts.append(md.read_text(encoding="utf-8", errors="ignore")[:6000])
+    return "\n".join(parts).lower()
+
+
 def detect_adapter() -> dict:
-    """Auto-deteksi adapter render: studio.json -> stickman3d -> remotion -> custom."""
+    """Auto-deteksi adapter render: stickman3d, remotion (+threejs), blender, threejs, python."""
     cfg_path = ROOT / "studio.json"
     if cfg_path.exists():
         cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
         cfg.setdefault("engine", "custom")
         cfg.setdefault("projects_dir", "proyek" if (ROOT / "proyek").exists() else "stories")
-        print(f"Adapter dari studio.json: {cfg['engine']}", flush=True)
         return cfg
 
-    if (ROOT / "scripts" / "render.py").exists() and ((ROOT / "hp" / "hp.py").exists() or (ROOT / "engine").exists()):
-        print("Adapter terdeteksi otomatis: stickman3d (Playwright + scripts/render.py)", flush=True)
-        return {"engine": "stickman3d", "projects_dir": "stories"}
-
-    pkg_path = ROOT / "package.json"
-    if pkg_path.exists():
-        pkg_txt = pkg_path.read_text(encoding="utf-8", errors="ignore").lower()
-        if '"remotion"' in pkg_txt or '"@remotion/cli"' in pkg_txt:
-            pdir = "proyek" if (ROOT / "proyek").exists() else "stories"
-            print(f"Adapter terdeteksi otomatis: remotion (projects_dir={pdir})", flush=True)
-            return {"engine": "remotion", "projects_dir": pdir}
-
+    pkg_txt = (ROOT / "package.json").read_text(encoding="utf-8", errors="ignore").lower() if (ROOT / "package.json").exists() else ""
+    req_txt = (ROOT / "requirements.txt").read_text(encoding="utf-8", errors="ignore").lower() if (ROOT / "requirements.txt").exists() else ""
+    docs = _read_skill_docs_lower()
     pdir = "proyek" if (ROOT / "proyek").exists() else "stories"
-    print(f"Adapter terdeteksi otomatis: custom (projects_dir={pdir})", flush=True)
-    return {"engine": "custom", "projects_dir": pdir}
+
+    # 1. Stickman 3D (Playwright + scripts/render.py)
+    if (ROOT / "scripts" / "render.py").exists() and ((ROOT / "hp" / "hp.py").exists() or (ROOT / "engine").exists()):
+        return {
+            "engine": "stickman3d", "projects_dir": "stories",
+            "needs_node": True, "needs_playwright": True, "needs_blender": False, "needs_manim": False,
+        }
+
+    # 2. Remotion & Three.js + Remotion
+    if '"remotion"' in pkg_txt or '"@remotion/cli"' in pkg_txt or ("remotion" in docs and "composition" in docs):
+        return {
+            "engine": "remotion", "projects_dir": pdir,
+            "needs_node": True, "needs_playwright": False, "needs_blender": False, "needs_manim": False,
+        }
+
+    # 3. Blender (bpy / .blend / blender -b)
+    has_blend = any(ROOT.glob("*.blend")) or any((ROOT / "assets").glob("*.blend")) if (ROOT / "assets").exists() else any(ROOT.glob("*.blend"))
+    has_bpy_script = any(
+        "import bpy" in p.read_text(encoding="utf-8", errors="ignore")
+        for p in (ROOT / "scripts").glob("*.py")
+        if p.name != "auto_studio.py"
+    ) if (ROOT / "scripts").exists() else False
+    if has_blend or has_bpy_script or "import bpy" in docs or "bpy." in docs or "blender -b" in docs or "blender --background" in docs:
+        return {
+            "engine": "blender", "projects_dir": pdir,
+            "needs_node": bool(pkg_txt), "needs_playwright": False, "needs_blender": True, "needs_manim": False,
+        }
+
+    # 4. Pure Three.js / HTML5 Canvas
+    has_three_pkg = '"three"' in pkg_txt
+    has_html = (ROOT / "index.html").exists()
+    three_in_docs = any(k in docs for k in ("three.js", "threejs", "webglrenderer", "three.scene", "index.html", "canvas 2d"))
+    if has_three_pkg or has_html or three_in_docs:
+        return {
+            "engine": "threejs", "projects_dir": pdir,
+            "needs_node": bool(pkg_txt), "needs_playwright": True, "needs_blender": False, "needs_manim": False,
+        }
+
+    # 5. Animasi Python (Manim / MoviePy / Pillow / Matplotlib / OpenCV / Custom Python)
+    needs_manim = "manim" in req_txt or "manim" in docs
+    return {
+        "engine": "python", "projects_dir": pdir,
+        "needs_node": bool(pkg_txt), "needs_playwright": False, "needs_blender": False, "needs_manim": needs_manim,
+    }
+
+
+def run_detect() -> None:
+    ad = detect_adapter()
+    print(f"Adapter terdeteksi: {ad['engine']} (projects_dir={ad['projects_dir']})", flush=True)
+    set_github_output("engine_type", ad["engine"])
+    set_github_output("needs_node", "true" if ad.get("needs_node") else "false")
+    set_github_output("needs_playwright", "true" if ad.get("needs_playwright") else "false")
+    set_github_output("needs_blender", "true" if ad.get("needs_blender") else "false")
+    set_github_output("needs_manim", "true" if ad.get("needs_manim") else "false")
 
 
 def detect_remotion_meta(adapter: dict) -> tuple[str, str]:
@@ -181,16 +234,10 @@ def detect_remotion_meta(adapter: dict) -> tuple[str, str]:
             if not root_dir.exists():
                 continue
             for p in sorted(root_dir.glob("*.tsx")) + sorted(root_dir.glob("*.ts")):
-                txt = p.read_text(encoding="utf-8", errors="ignore")
-                found.extend(re.findall(r'<Composition[^>]*\bid=["\']([^"\']+)["\']', txt))
+                found.extend(re.findall(r'<Composition[^>]*\bid=["\']([^"\']+)["\']', p.read_text(encoding="utf-8", errors="ignore")))
             if found:
                 break
-        if "Cerita" in found:
-            comp = "Cerita"
-        elif found:
-            comp = found[0]
-        else:
-            comp = "Cerita"
+        comp = "Cerita" if "Cerita" in found else (found[0] if found else "Cerita")
     return entry or "src/index.ts", comp
 
 
@@ -291,11 +338,10 @@ def words_json_to_srt(words_data: dict, max_words_per_line: int = 7) -> str:
             buf = []
     if buf:
         blocks.append(buf)
-    lines = [
+    return "\n".join(
         f"{idx}\n{format_srt_time(b[0]['s'])} --> {format_srt_time(b[-1]['e'])}\n{' '.join(x['w'] for x in b)}\n"
         for idx, b in enumerate(blocks, 1)
-    ]
-    return "\n".join(lines).strip() + "\n"
+    ).strip() + "\n"
 
 
 def estimate_words_json(clean_script: str, total_dur: float | None = None) -> dict:
@@ -363,10 +409,8 @@ def map_tokens_to_script(spoken_tokens: list[dict], clean_script: str, dur: floa
         if words_out[k - 1]["e"] > words_out[k]["s"]:
             words_out[k - 1]["e"] = words_out[k]["s"]
     return {
-        "script": clean_script,
-        "words": words_out,
-        "end": round(max(dur, words_out[-1]["e"] if words_out else 0.0), 3),
-        "dari": source_tag,
+        "script": clean_script, "words": words_out,
+        "end": round(max(dur, words_out[-1]["e"] if words_out else 0.0), 3), "dari": source_tag,
     }
 
 
@@ -551,7 +595,6 @@ def align_words_with_audio(wav_path: Path, clean_script: str = "") -> dict:
 
 
 def build_skill_context(adapter: dict) -> str:
-    """Memindai SKILL.md, seluruh references/*.md, contoh proyek, dan aset secara otomatis."""
     chunks: list[str] = []
     budget = 45000
 
@@ -569,29 +612,30 @@ def build_skill_context(adapter: dict) -> str:
     ref_dir = ROOT / "references"
     if ref_dir.exists():
         for md in sorted(ref_dir.rglob("*.md")):
-            rel = md.relative_to(ROOT).as_posix()
-            add_chunk(rel, md.read_text(encoding="utf-8", errors="ignore"), 8000)
+            add_chunk(md.relative_to(ROOT).as_posix(), md.read_text(encoding="utf-8", errors="ignore"), 8000)
 
-    if (ROOT / "package.json").exists():
-        add_chunk("package.json", (ROOT / "package.json").read_text(encoding="utf-8", errors="ignore"), 2500)
+    for meta in ("package.json", "requirements.txt"):
+        if (ROOT / meta).exists():
+            add_chunk(meta, (ROOT / meta).read_text(encoding="utf-8", errors="ignore"), 2500)
 
-    # Contoh proyek otomatis (stories/, proyek/, atau src/)
     sample_files: list[Path] = []
     for base_name in (adapter.get("projects_dir", "stories"), "stories", "proyek"):
         base_p = ROOT / base_name
         if base_p.exists():
             subs = [d for d in sorted(base_p.iterdir()) if d.is_dir() and not d.name.startswith(".")]
             if subs:
-                for ext in ("*.ts", "*.tsx", "*.js", "*.py"):
+                for ext in ("*.ts", "*.tsx", "*.js", "*.html", "*.py"):
                     sample_files.extend(sorted(subs[0].glob(ext)))
                 break
     if not sample_files and (ROOT / "src").exists():
         for ext in ("*.tsx", "*.ts", "*.js"):
             sample_files.extend(sorted((ROOT / "src").glob(ext))[:4])
+    if not sample_files and (ROOT / "index.html").exists():
+        sample_files.append(ROOT / "index.html")
     for sp in sample_files[:6]:
-        add_chunk(f"CONTOH {sp.relative_to(ROOT).as_posix()}", sp.read_text(encoding="utf-8", errors="ignore"), 5000)
+        if sp.name != "auto_studio.py":
+            add_chunk(f"CONTOH {sp.relative_to(ROOT).as_posix()}", sp.read_text(encoding="utf-8", errors="ignore"), 5000)
 
-    # Daftar aset dan skrip yang tersedia
     asset_lines = []
     for dname in ("tekstur", "textures", "bunyi", "sfx", "music", "audio", "assets", "public", "scripts"):
         dp = ROOT / dname
@@ -684,15 +728,16 @@ Kembalikan HANYA JSON valid:
 
 
 def generate_story_code(
-    client, types, text_model: str, adapter: dict, story_name: str, story_dir: Path,
-    words_data: dict, visual_note: str, orientasi: str, gaya_visual: str, fps: int, skill_context: str
+    client, types, text_model: str, adapter: dict, story_dir: Path,
+    words_data: dict, visual_note: str, orientasi: str, gaya_visual: str,
+    fps: int, width: int, height: int, total_frames: int, skill_context: str
 ) -> dict[str, str]:
     engine = adapter["engine"]
     rel_dir = story_dir.relative_to(ROOT).as_posix()
 
     if engine == "stickman3d":
         engine_rules = (
-            "- Wajib menghasilkan minimal file `story.ts` (boleh tambah `dunia.ts` dan `suara.py`) di dalam folder proyek.\n"
+            "- Wajib menghasilkan minimal `story.ts` (boleh tambah `dunia.ts` dan `suara.py`) di dalam folder proyek.\n"
             "- Semua import engine memakai `@engine/...` persis seperti contoh.\n"
             "- JANGAN pernah mengisi `map`/`normalMap`/`roughnessMap`/`bumpMap`/`aoMap` Three.js dengan Material, string, atau undefined.\n"
             "- Patuhi Quality Gate di `SKILL.md` (wide shot <= 15%, close/medium/insert >= 65%, objek kunci `thing`, nama `sfx` valid)."
@@ -700,29 +745,65 @@ def generate_story_code(
     elif engine == "remotion":
         entry, comp = detect_remotion_meta(adapter)
         engine_rules = (
-            f"- Proyek memakai Remotion (entry: `{entry}`, composition target: `{comp}`, FPS: `{fps}`, orientasi: `{orientasi}`).\n"
-            f"- Tulis file animasi sesuai struktur di `SKILL.md` / contoh repo (boleh memakai path relatif dari root seperti `src/...` atau di dalam `{rel_dir}/...`).\n"
-            "- Pastikan tidak ada error TypeScript, semua tekstur/material Three.js valid, dan audio/subtitle selaras dengan `words.json`."
+            f"- Proyek memakai Remotion / Three.js+Remotion (entry: `{entry}`, composition target: `{comp}`, "
+            f"resolusi: {width}x{height}, FPS: {fps}, total_frames: {total_frames}).\n"
+            f"- Tulis file animasi sesuai struktur `SKILL.md` / contoh repo (boleh memakai path relatif dari root seperti `src/...` atau `{rel_dir}/...`).\n"
+            f"- Pastikan komposisi `{comp}` memiliki `durationInFrames={total_frames}`, `fps={fps}`, `width={width}`, `height={height}` (atau baca dari props `render_props.json`).\n"
+            "- Pastikan tidak ada error TypeScript, semua tekstur/material Three.js valid, dan adegan/subtitle selaras dengan `words.json`."
+        )
+    elif engine == "threejs":
+        engine_rules = (
+            f"- Wajib menghasilkan `index.html` (boleh pisah `style.css` dan `app.js`) di dalam folder proyek `{rel_dir}`.\n"
+            f"- Ukuran kanvas penuh layar (`width: 100vw; height: 100vh; margin: 0; overflow: hidden`) untuk viewport {width}x{height}.\n"
+            "- KONTRAK RENDER PARALEL WAJIB (untuk 20 server Playwright):\n"
+            "  1. Jangan andalkan `requestAnimationFrame` saja untuk animasi. Sediakan fungsi global deterministik:\n"
+            "     `window.__STUDIO_RENDER = async (frame, fps, totalFrames) => { ... };`\n"
+            "  2. Saat `__STUDIO_RENDER(frame, fps, totalFrames)` dipanggil, hitung waktu `const t = frame / fps;`, "
+            "perbarui semua posisi/rotasi karakter, kamera, pencahayaan, efek, dan subtitle sesuai `t` (sinkron dengan `words.json`), lalu panggil `renderer.render(scene, camera)`.\n"
+            "  3. Jika perlu memuat modul/aset async (Three.js dari CDN esm.sh/jsdelivr atau lokal), set `window.__STUDIO_READY = Promise.resolve(...)` setelah scene siap.\n"
+            "  4. JANGAN pakai `MeshStandardMaterial` atau string sebagai `map`/`normalMap`."
+        )
+    elif engine == "blender":
+        engine_rules = (
+            f"- Wajib menghasilkan `scene.py` (skrip Python `bpy` lengkap) di dalam folder proyek `{rel_dir}`.\n"
+            "- KONTRAK RENDER PARALEL WAJIB (Blender headless 20 server):\n"
+            "  1. Baca argumen setelah `--` dengan `argparse`: `--start` (int), `--end` (int), `--fps` (int), "
+            "`--width` (int), `--height` (int), `--total-frames` (int), `--words` (path JSON), `--out-dir` (path folder PNG).\n"
+            "  2. Bersihkan scene default, bangun dunia 3D, karakter, pencahayaan, kamera, dan seluruh keyframe animasi secara deterministik mengikuti timestamp di `--words`.\n"
+            "  3. Atur render headless aman di Ubuntu CPU:\n"
+            "     - Pakai `CYCLES` CPU (`scene.render.engine = 'CYCLES'`, `scene.cycles.device = 'CPU'`, `scene.cycles.samples = 16`, `scene.cycles.use_denoising = True`) "
+            "ATAU jika `SKILL.md` meminta EEVEE, cek dulu apakah `'BLENDER_EEVEE_NEXT'` ada di enum sebelum set, jika tidak pakai `'BLENDER_EEVEE'`.\n"
+            "     - Set `scene.render.resolution_x = args.width`, `scene.render.resolution_y = args.height`, `scene.render.fps = args.fps`, "
+            "`scene.frame_start = args.start`, `scene.frame_end = args.end`, `scene.render.image_settings.file_format = 'PNG'`, "
+            "`scene.render.filepath = os.path.join(args.out_dir, 'frame_####.png')`.\n"
+            "  4. Panggil `bpy.ops.render.render(animation=True)` di akhir skrip."
+        )
+    elif engine == "python":
+        engine_rules = (
+            f"- Wajib menghasilkan `animate.py` di dalam folder proyek `{rel_dir}` mengikuti gaya dan library di `SKILL.md` (Pillow / Matplotlib / OpenCV / Manim / MoviePy).\n"
+            "- KONTRAK RENDER PARALEL WAJIB (20 server):\n"
+            "  1. Terima argumen CLI: `--start` (int, inklusif), `--end` (int, inklusif), `--fps` (int), "
+            "`--width` (int), `--height` (int), `--total-frames` (int), `--words` (path JSON), `--out` (path file .mp4).\n"
+            "  2. Render frame dari `args.start` sampai `args.end` secara deterministik (`t = frame / args.fps`, sinkron dengan data `words.json`, tampilkan subtitle bersih bila sesuai skill).\n"
+            "  3. Tulis hasilnya langsung ke `--out` sebagai MP4 H.264 (`yuv420p`) tanpa audio (misal lewat pipa `ffmpeg` `-f rawvideo -pix_fmt rgb24 -s WxH -r fps -i - -c:v libx264 -pix_fmt yuv420p -crf 17 out.mp4`, atau `imageio`).\n"
+            "  4. Pastikan memakai font yang pasti ada di Ubuntu (misal DejaVuSans) atau fallback `ImageFont.load_default()` agar tidak pernah crash `OSError: cannot open resource`."
         )
     else:
-        engine_rules = (
-            f"- Ikuti persis struktur file dan konvensi pada `SKILL.md` serta contoh proyek di repo (folder proyek aktif: `{rel_dir}`).\n"
-            "- Pastikan seluruh kode langsung siap dijalankan tanpa error syntax atau missing import."
-        )
+        engine_rules = f"- Ikuti persis struktur file dan konvensi pada `SKILL.md` (folder proyek aktif: `{rel_dir}`)."
 
     prompt = f"""Kamu adalah sutradara dan developer ahli yang mematuhi 100% panduan `SKILL.md` dan `references/` milik skill ini.
 
 {skill_context}
 
 === PROYEK BARU: {rel_dir} (Adapter: {engine}) ===
-WORDS.JSON FINAL (sinkron dengan dubbing):
-{json.dumps(words_data, ensure_ascii=False, indent=1)}
-
-PREFERENSI PENGGUNA:
+SPESIFIKASI RENDER:
+- Resolusi: {width}x{height} | FPS: {fps} | Total Frame: {total_frames} (frame 0 sampai {total_frames - 1})
 - Orientasi: {orientasi}
 - Gaya Visual: {gaya_visual or "(ikuti panduan SKILL.md)"}
-- FPS: {fps}
 - Catatan Visual: {visual_note or "(bebas, buat sinematik, padat detail, dan sesuai cerita)"}
+
+WORDS.JSON FINAL (sinkron dengan dubbing):
+{json.dumps(words_data, ensure_ascii=False, indent=1)}
 
 ATURAN ADAPTER ({engine}):
 {engine_rules}
@@ -748,36 +829,31 @@ Kembalikan HANYA JSON valid berisi peta nama file -> kode lengkap:
 
 
 def write_generated_files(files: dict[str, str], story_dir: Path, adapter: dict) -> list[str]:
-    """Menulis file hasil AI dengan aman; file di luar story_dir dicatat untuk sinkronisasi ke 20 server."""
     sync_rel_paths: list[str] = []
     engine = adapter["engine"]
-    blocked_prefixes = (".git/", ".github/", "scripts/auto_studio.py")
+    blocked = (".git/", ".github/", "scripts/auto_studio.py")
 
     for raw_name, content in files.items():
         if not isinstance(content, str):
             continue
         clean_name = raw_name.strip().lstrip("/").replace("\\", "/")
-        if ".." in Path(clean_name).parts or any(clean_name.startswith(b) for b in blocked_prefixes):
-            print(f"Melewati path tidak diizinkan: {clean_name}", flush=True)
+        if ".." in Path(clean_name).parts or any(clean_name.startswith(b) for b in blocked):
             continue
-
         if engine == "stickman3d":
-            dest = story_dir / Path(clean_name).name
+            (story_dir / Path(clean_name).name).write_text(content, encoding="utf-8")
+        elif engine == "remotion" and "/" in clean_name and clean_name.split("/")[0] in ("src", "public", "proyek", "stories"):
+            dest = (ROOT / clean_name).resolve()
+            if ROOT not in dest.parents:
+                continue
+            dest.parent.mkdir(parents=True, exist_ok=True)
             dest.write_text(content, encoding="utf-8")
+            rel = dest.relative_to(ROOT).as_posix()
+            if not rel.startswith(story_dir.relative_to(ROOT).as_posix() + "/"):
+                sync_rel_paths.append(rel)
         else:
-            if "/" in clean_name and clean_name.split("/")[0] in ("src", "public", "proyek", "stories"):
-                dest = (ROOT / clean_name).resolve()
-                if ROOT not in dest.parents:
-                    continue
-                dest.parent.mkdir(parents=True, exist_ok=True)
-                dest.write_text(content, encoding="utf-8")
-                rel = dest.relative_to(ROOT).as_posix()
-                if not rel.startswith(story_dir.relative_to(ROOT).as_posix() + "/"):
-                    sync_rel_paths.append(rel)
-            else:
-                dest = story_dir / clean_name
-                dest.parent.mkdir(parents=True, exist_ok=True)
-                dest.write_text(content, encoding="utf-8")
+            dest = story_dir / Path(clean_name).name if "/" not in clean_name else story_dir / clean_name
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            dest.write_text(content, encoding="utf-8")
     return sorted(set(sync_rel_paths))
 
 
@@ -807,7 +883,7 @@ def fix_story_code(
     client, types, text_model: str, story_dir: Path, sync_paths: list[str], error_log: str, words_data: dict
 ) -> dict[str, str]:
     current_files: dict[str, str] = {}
-    for ext in ("*.ts", "*.tsx", "*.js", "*.py"):
+    for ext in ("*.ts", "*.tsx", "*.js", "*.html", "*.css", "*.py"):
         for p in sorted(story_dir.glob(ext)):
             current_files[p.name] = p.read_text(encoding="utf-8", errors="ignore")
     for rel in sync_paths:
@@ -816,10 +892,7 @@ def fix_story_code(
             current_files[rel] = p.read_text(encoding="utf-8", errors="ignore")
 
     prompt = f"""Kode animasi di bawah gagal saat validasi/build/render.
-Perbaiki SEMUA error berikut tanpa merusak struktur cerita dan `words.json`.
-
-Catatan jika ada error Three.js `Cannot read properties of undefined (reading 'elements')` di `_Matrix3.copy`:
-Ada material yang `map`/`normalMap`/`roughnessMap`/`bumpMap`-nya bukan `THREE.Texture` valid. Perbaiki penggunaan teksturnya.
+Perbaiki SEMUA error berikut tanpa merusak kontrak render paralel dan `words.json`.
 
 ERROR / LAPORAN:
 {error_log[-8000:]}
@@ -847,8 +920,154 @@ Kembalikan HANYA JSON valid berisi seluruh file lengkap yang diperbaiki:
     return parsed.get("files") if isinstance(parsed.get("files"), dict) else parsed
 
 
-def run_validation(adapter: dict, story_name: str, story_dir: Path, mode_validasi: str, props_path: Path | None) -> tuple[int, str]:
+class _QuietHandler(http.server.SimpleHTTPRequestHandler):
+    def log_message(self, format, *args):
+        return
+
+
+def render_threejs_range(
+    story_dir: Path, start: int, end: int, fps: float, total_frames: int, width: int, height: int, out_mp4: Path
+) -> tuple[int, str]:
+    from playwright.sync_api import sync_playwright
+
+    html_file = story_dir / "index.html"
+    if not html_file.exists():
+        return 1, f"index.html tidak ditemukan di {story_dir}"
+
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), functools.partial(_QuietHandler, directory=str(ROOT)))
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    rel_url = html_file.relative_to(ROOT).as_posix()
+    page_errors: list[str] = []
+
+    flags = [
+        "--ignore-gpu-blocklist", "--use-gl=angle", "--use-angle=swiftshader",
+        "--enable-webgl", "--disable-gpu-vsync", "--no-sandbox",
+    ]
+    ff = subprocess.Popen(
+        [
+            "ffmpeg", "-y", "-v", "error", "-f", "image2pipe", "-vcodec", "mjpeg",
+            "-framerate", str(fps), "-i", "-",
+            "-c:v", "libx264", "-pix_fmt", "yuv420p", "-crf", "17", "-preset", "fast", str(out_mp4),
+        ],
+        stdin=subprocess.PIPE, stderr=subprocess.PIPE,
+    )
+    try:
+        with sync_playwright() as pw:
+            browser = pw.chromium.launch(headless=True, args=flags, executable_path=os.environ.get("CHROME") or None)
+            try:
+                page = browser.new_page(viewport={"width": width, "height": height})
+                page.on("pageerror", lambda e: page_errors.append(f"PageError: {e}"))
+                page.on("console", lambda m: page_errors.append(f"ConsoleError: {m.text}") if m.type == "error" else None)
+                page.goto(f"{LOCAL_HOST}:{srv.server_address[1]}/{rel_url}", wait_until="networkidle", timeout=60000)
+                page.wait_for_function("() => typeof window.__STUDIO_RENDER === 'function'", timeout=30000)
+                page.evaluate("async () => { if (window.__STUDIO_READY) await window.__STUDIO_READY; }")
+
+                assert ff.stdin is not None
+                for frame in range(start, end + 1):
+                    page.evaluate(
+                        "async ([f, r, t]) => { await window.__STUDIO_RENDER(f, r, t); }",
+                        [frame, fps, total_frames],
+                    )
+                    ff.stdin.write(page.screenshot(type="jpeg", quality=92))
+            finally:
+                browser.close()
+        if ff.stdin:
+            ff.stdin.close()
+        _, err_bytes = ff.communicate(timeout=120)
+        if page_errors:
+            return 1, "\n".join(page_errors[:20])
+        if ff.returncode != 0:
+            return ff.returncode, err_bytes.decode("utf-8", errors="ignore")
+        return 0, "OK"
+    except Exception as exc:
+        try:
+            ff.kill()
+        except Exception:
+            pass
+        return 1, f"{exc}\n" + "\n".join(page_errors[:10])
+    finally:
+        srv.shutdown()
+
+
+def render_blender_range(
+    story_dir: Path, start: int, end: int, fps: int, total_frames: int, width: int, height: int, out_mp4: Path
+) -> tuple[int, str]:
+    scene_py = story_dir / "scene.py"
+    if not scene_py.exists():
+        cands = [p for p in sorted(story_dir.glob("*.py")) if p.name != "suara.py"]
+        if not cands:
+            return 1, f"scene.py tidak ditemukan di {story_dir}"
+        scene_py = cands[0]
+
+    frames_dir = story_dir / "out" / f"_bframes_{start}_{end}"
+    shutil.rmtree(frames_dir, ignore_errors=True)
+    frames_dir.mkdir(parents=True, exist_ok=True)
+
+    cmd = [
+        "xvfb-run", "-a", "blender", "-b", "--python-exit-code", "1", "-P", str(scene_py), "--",
+        "--start", str(start), "--end", str(end), "--fps", str(fps),
+        "--width", str(width), "--height", str(height), "--total-frames", str(total_frames),
+        "--words", str(story_dir / "words.json"), "--out-dir", str(frames_dir),
+    ]
+    res = run_cmd(cmd, check=False)
+    if res.returncode != 0:
+        return res.returncode, res.stdout or "Blender gagal."
+
+    pngs = sorted(frames_dir.glob("*.png"))
+    if not pngs:
+        return 1, f"Blender selesai tapi tidak menghasilkan file PNG di {frames_dir}.\n{res.stdout}"
+
+    ff = subprocess.Popen(
+        [
+            "ffmpeg", "-y", "-v", "error", "-f", "image2pipe", "-vcodec", "png",
+            "-framerate", str(fps), "-i", "-",
+            "-c:v", "libx264", "-pix_fmt", "yuv420p", "-crf", "17", "-preset", "fast", str(out_mp4),
+        ],
+        stdin=subprocess.PIPE, stderr=subprocess.PIPE,
+    )
+    assert ff.stdin is not None
+    for p in pngs:
+        ff.stdin.write(p.read_bytes())
+    ff.stdin.close()
+    _, err_bytes = ff.communicate(timeout=180)
+    shutil.rmtree(frames_dir, ignore_errors=True)
+    if ff.returncode != 0:
+        return ff.returncode, err_bytes.decode("utf-8", errors="ignore")
+    return 0, "OK"
+
+
+def render_python_range(
+    story_dir: Path, start: int, end: int, fps: int, total_frames: int, width: int, height: int, out_mp4: Path
+) -> tuple[int, str]:
+    anim_py = story_dir / "animate.py"
+    if not anim_py.exists():
+        cands = [p for p in sorted(story_dir.glob("*.py")) if p.name != "suara.py"]
+        if not cands:
+            return 1, f"animate.py tidak ditemukan di {story_dir}"
+        anim_py = cands[0]
+
+    cmd = [
+        sys.executable, "-u", str(anim_py),
+        "--start", str(start), "--end", str(end), "--fps", str(fps),
+        "--width", str(width), "--height", str(height), "--total-frames", str(total_frames),
+        "--words", str(story_dir / "words.json"), "--out", str(out_mp4),
+    ]
+    res = run_cmd(cmd, check=False)
+    if res.returncode != 0:
+        return res.returncode, res.stdout or "animate.py gagal."
+    if not out_mp4.exists() or out_mp4.stat().st_size == 0:
+        return 1, f"animate.py tidak menghasilkan file output: {out_mp4}\n{res.stdout}"
+    return 0, "OK"
+
+
+def run_validation(
+    adapter: dict, story_name: str, story_dir: Path, mode_validasi: str,
+    props_path: Path | None, fps: int, width: int, height: int, total_frames: int
+) -> tuple[int, str]:
     engine = adapter["engine"]
+    outdir = story_dir / "out"
+    outdir.mkdir(parents=True, exist_ok=True)
+
     if engine == "stickman3d":
         cmd = (
             [sys.executable, "-u", "scripts/render.py", story_name, "--check"]
@@ -871,8 +1090,6 @@ def run_validation(adapter: dict, story_name: str, story_dir: Path, mode_validas
             if r_cek.returncode != 0:
                 return r_cek.returncode, "\n".join(logs)
         entry, comp = detect_remotion_meta(adapter)
-        outdir = story_dir / "out"
-        outdir.mkdir(parents=True, exist_ok=True)
         cmd = ["npx", "remotion", "still", entry, comp, str(outdir / "test_frame.png"), "--frame=0", "--gl=swangle"]
         if props_path and props_path.exists():
             cmd.append(f"--props={props_path}")
@@ -880,22 +1097,39 @@ def run_validation(adapter: dict, story_name: str, story_dir: Path, mode_validas
         logs.append(r_still.stdout or "")
         return r_still.returncode, "\n".join(logs)
 
+    if engine == "threejs":
+        test_mp4 = outdir / "_val_test.mp4"
+        rc, log = render_threejs_range(story_dir, 0, min(1, total_frames - 1), fps, total_frames, max(240, width // 2), max(240, height // 2), test_mp4)
+        test_mp4.unlink(missing_ok=True)
+        return rc, log
+
+    if engine == "blender":
+        test_mp4 = outdir / "_val_test.mp4"
+        rc, log = render_blender_range(story_dir, 0, 0, fps, total_frames, max(240, width // 2), max(240, height // 2), test_mp4)
+        test_mp4.unlink(missing_ok=True)
+        return rc, log
+
+    if engine == "python":
+        test_mp4 = outdir / "_val_test.mp4"
+        rc, log = render_python_range(story_dir, 0, min(1, total_frames - 1), fps, total_frames, width, height, test_mp4)
+        test_mp4.unlink(missing_ok=True)
+        return rc, log
+
     val_tpl = adapter.get("validate_cmd")
     if val_tpl:
-        cmd_str = val_tpl.format(story=story_name, project_dir=story_dir.relative_to(ROOT).as_posix())
-        res = run_cmd(cmd_str, check=False, shell=True)
+        res = run_cmd(val_tpl.format(story=story_name, project_dir=story_dir.relative_to(ROOT).as_posix()), check=False, shell=True)
         return res.returncode, res.stdout or ""
-    return 0, "Lewati validasi (custom adapter tanpa validate_cmd)."
+    return 0, "OK"
 
 
 def export_render_plan(
     adapter: dict, story_dir: Path, scale: float, max_servers: int, check_status: str,
-    orientasi: str, fps_input: int, words_data: dict, sync_paths: list[str], props_path: Path | None
+    width: int, height: int, fps_input: int, total_frames_est: int, duration_est: float,
+    words_data: dict, sync_paths: list[str], props_path: Path | None
 ) -> dict:
     engine = adapter["engine"]
     outdir = story_dir / "out"
     outdir.mkdir(parents=True, exist_ok=True)
-    W, H = resolve_dimensions(orientasi, scale)
     has_sfx = False
     extra: dict = {}
 
@@ -906,7 +1140,7 @@ def export_render_plan(
         import render
         from playwright.sync_api import sync_playwright
 
-        W, H = int(round(1080 * scale / 2)) * 2, int(round(1920 * scale / 2)) * 2
+        width, height = int(round(1080 * scale / 2)) * 2, int(round(1920 * scale / 2)) * 2
         html = render.bundle(story_dir, outdir)
         srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), functools.partial(render._Quiet, directory=str(html.parent)))
         threading.Thread(target=srv.serve_forever, daemon=True).start()
@@ -917,7 +1151,7 @@ def export_render_plan(
                 try:
                     page = browser.new_page(viewport={"width": 400, "height": 700})
                     page.goto(f"{LOCAL_HOST}:{srv.server_address[1]}/{html.name}")
-                    opts = {"width": W, "height": H, "ringan": hp.LINUX, "words": words_data["words"], "voiceEnd": words_data["end"]}
+                    opts = {"width": width, "height": height, "ringan": hp.LINUX, "words": words_data["words"], "voiceEnd": words_data["end"]}
                     info = page.evaluate("async o => { await C.ready; return C.init(o); }", opts)
                 finally:
                     browser.close()
@@ -932,11 +1166,7 @@ def export_render_plan(
             sfx.build(info.get("sounds") or [], duration, outdir / "sfx.wav", story_dir / "fx.wav")
             has_sfx = (outdir / "sfx.wav").exists()
     else:
-        fps = float(adapter.get("fps") or fps_input or 30)
-        voice_wav = story_dir / "voice.wav"
-        dur_base = audio_duration(voice_wav) if voice_wav.exists() else float(words_data.get("end") or 30.0)
-        duration = max(dur_base + 0.5, float(words_data.get("end") or 0.0) + 0.5)
-        total_frames = max(1, int(round(duration * fps)))
+        fps, total_frames, duration = float(fps_input), total_frames_est, duration_est
         has_sfx = (outdir / "sfx.wav").exists() or (story_dir / "fx.wav").exists()
         if engine == "remotion":
             entry, comp = detect_remotion_meta(adapter)
@@ -955,8 +1185,8 @@ def export_render_plan(
         "total_frames": total_frames,
         "fps": fps,
         "duration": round(duration, 4),
-        "width": W,
-        "height": H,
+        "width": width,
+        "height": height,
         "scale": scale,
         "has_sfx": has_sfx,
         "check_status": check_status,
@@ -971,10 +1201,7 @@ def export_render_plan(
 
 
 def build_universal_audio_args(voice: str | None, music: str | None, effects: str | None, duration: float) -> list[str]:
-    inputs: list[str] = []
-    filters: list[str] = []
-    labels: list[str] = []
-    idx = 1
+    inputs, filters, labels, idx = [], [], [], 1
     if voice:
         inputs += ["-i", voice]
         filters.append(f"[{idx}:a]apad,atrim=0:{duration:.3f},asetpts=PTS-STARTPTS[av]")
@@ -1017,7 +1244,6 @@ def run_prepare() -> None:
     adapter = detect_adapter()
     engine = adapter["engine"]
     projects_base = adapter.get("projects_dir", "stories")
-    set_github_output("engine_type", engine)
 
     el_api_key = env("ELEVENLABS_API_KEY")
     mesin_tts = env("MESIN_TTS", "elevenlabs_fallback_gemini").lower()
@@ -1031,7 +1257,7 @@ def run_prepare() -> None:
     raw_durasi = env("DURASI_DETIK")
     orientasi = env("ORIENTASI", "otomatis_skill")
     gaya_visual = env("GAYA_VISUAL")
-    fps_input = int(env("FPS", "30") or "30")
+    fps_input = int(adapter.get("fps") or env("FPS", "30") or "30")
     suara_tts = env("SUARA_TTS", "Charon")
     path_file_dub = env("PATH_FILE_DUB")
     catatan_visual = env("CATATAN_VISUAL")
@@ -1132,28 +1358,31 @@ def run_prepare() -> None:
     (story_dir / "words.json").write_text(json.dumps(words_data, ensure_ascii=False, indent=1), encoding="utf-8")
     (story_dir / "timestamp_final.srt").write_text(words_json_to_srt(words_data), encoding="utf-8")
 
-    # Props untuk adapter Remotion/Custom
+    width, height = resolve_dimensions(orientasi, scale)
+    voice_wav = story_dir / "voice.wav"
+    dur_est = max(audio_duration(voice_wav) if voice_wav.exists() else 0.0, float(words_data.get("end") or 0.0)) + 0.5
+    total_frames_est = max(1, int(round(dur_est * fps_input)))
+
     props_path: Path | None = None
     if engine in ("remotion", "custom"):
-        W, H = resolve_dimensions(orientasi, scale)
         props_path = story_dir / "render_props.json"
         props_path.write_text(json.dumps({
-            "story": story_name, "fps": fps_input, "width": W, "height": H,
-            "orientasi": orientasi, "gaya": gaya_visual, "words": words_data["words"],
-            "voiceEnd": words_data["end"], "script": words_data["script"],
+            "story": story_name, "fps": fps_input, "width": width, "height": height,
+            "totalFrames": total_frames_est, "orientasi": orientasi, "gaya": gaya_visual,
+            "words": words_data["words"], "voiceEnd": words_data["end"], "script": words_data["script"],
         }, ensure_ascii=False, indent=1), encoding="utf-8")
 
     skill_ctx = build_skill_context(adapter)
     gen_files = generate_story_code(
-        client, types, text_model, adapter, story_name, story_dir,
-        words_data, catatan_visual, orientasi, gaya_visual, fps_input, skill_ctx
+        client, types, text_model, adapter, story_dir, words_data, catatan_visual,
+        orientasi, gaya_visual, fps_input, width, height, total_frames_est, skill_ctx
     )
     sync_paths = write_generated_files(gen_files, story_dir, adapter)
 
     check_status, last_check_log = "BELUM DICEK", ""
     for attempt in range(max_revisi + 1):
         print(f"=== Validasi [{engine}/{mode_validasi}] (Percobaan {attempt + 1}/{max_revisi + 1}) ===", flush=True)
-        rc, last_check_log = run_validation(adapter, story_name, story_dir, mode_validasi, props_path)
+        rc, last_check_log = run_validation(adapter, story_name, story_dir, mode_validasi, props_path, fps_input, width, height, total_frames_est)
         if rc == 0:
             check_status = f"PASS ({mode_validasi})"
             break
@@ -1164,7 +1393,6 @@ def run_prepare() -> None:
         elif rc != 2:
             raise RuntimeError("Validasi/build gagal setelah perbaikan otomatis:\n" + last_check_log[-4000:])
 
-    # Audio pendukung opsional (suara.py / bangku.py / music.py / house.flac)
     if (story_dir / "suara.py").exists() and (ROOT / "scripts" / "bangku.py").exists():
         run_cmd([sys.executable, "-u", "scripts/bangku.py", str(story_dir)], check=False)
     music_wav = story_dir / "music.wav"
@@ -1178,7 +1406,10 @@ def run_prepare() -> None:
             ], check=False)
 
     snapshot_sync_files(story_dir, sync_paths)
-    plan = export_render_plan(adapter, story_dir, scale, jumlah_server, check_status, orientasi, fps_input, words_data, sync_paths, props_path)
+    plan = export_render_plan(
+        adapter, story_dir, scale, jumlah_server, check_status,
+        width, height, fps_input, total_frames_est, dur_est, words_data, sync_paths, props_path
+    )
     set_github_output("should_render", "true")
     set_github_output("matrix", json.dumps({"include": plan["chunks"]}))
 
@@ -1192,6 +1423,9 @@ def run_render_chunk(chunk_id: str, start: int, end: int) -> None:
     plan = json.loads((outdir / "render_plan.json").read_text(encoding="utf-8"))
     engine = env("ENGINE_TYPE") or plan.get("engine", "stickman3d")
     scale = float(env("SKALA_RENDER") or plan.get("scale", 0.67))
+    fps = int(round(float(plan.get("fps", 30))))
+    total_frames = int(plan.get("total_frames", end + 1))
+    width, height = int(plan.get("width", 1080)), int(plan.get("height", 1920))
     out_part = outdir / f"part_{chunk_id}.mp4"
 
     restore_sync_files(story_dir, plan.get("sync_files") or [])
@@ -1214,14 +1448,25 @@ def run_render_chunk(chunk_id: str, start: int, end: int) -> None:
         if props_file and (story_dir / props_file).exists():
             cmd.append(f"--props={story_dir / props_file}")
         run_cmd(cmd)
+    elif engine == "threejs":
+        rc, log = render_threejs_range(story_dir, start, end, fps, total_frames, width, height, out_part)
+        if rc != 0:
+            raise RuntimeError(f"Render Three.js chunk {chunk_id} gagal:\n{log}")
+    elif engine == "blender":
+        rc, log = render_blender_range(story_dir, start, end, fps, total_frames, width, height, out_part)
+        if rc != 0:
+            raise RuntimeError(f"Render Blender chunk {chunk_id} gagal:\n{log}")
+    elif engine == "python":
+        rc, log = render_python_range(story_dir, start, end, fps, total_frames, width, height, out_part)
+        if rc != 0:
+            raise RuntimeError(f"Render Python chunk {chunk_id} gagal:\n{log}")
     else:
         tpl = plan.get("custom_render_cmd")
         if not tpl:
             sys.exit("GAGAL: Adapter custom membutuhkan `render_chunk_cmd` di studio.json.")
         cmd_str = tpl.format(
             story=story_dir.name, project_dir=story_dir.relative_to(ROOT).as_posix(),
-            out_mp4=str(out_part), start=start, end=end, scale=scale,
-            fps=plan.get("fps", 30), width=plan.get("width", 1080), height=plan.get("height", 1920),
+            out_mp4=str(out_part), start=start, end=end, scale=scale, fps=fps, width=width, height=height,
         )
         run_cmd(cmd_str, shell=True)
 
@@ -1260,7 +1505,6 @@ def run_merge() -> None:
     duration = float(plan["duration"])
     out_mp4 = outdir / "out.mp4"
 
-    sa: list[str]
     if engine == "stickman3d":
         try:
             sys.path.insert(0, str(ROOT / "scripts"))
@@ -1297,7 +1541,7 @@ def run_merge() -> None:
 
     write_summary([
         f"## Render Paralel Selesai: `{story_name}`",
-        f"- **Adapter Skill:** `{engine}`",
+        f"- **Mesin Terdeteksi:** `{engine}`",
         f"- **Server Paralel:** {len(part_files)} runner",
         f"- **Total Frame:** {plan['total_frames']} frame ({duration:.2f} detik @ {plan['fps']} fps)",
         f"- **Sinkronisasi Suara:** `{words_src}`",
@@ -1312,12 +1556,14 @@ def run_merge() -> None:
 
 def main() -> None:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--stage", choices=["prepare", "render-chunk", "merge"], required=True)
+    ap.add_argument("--stage", choices=["detect", "prepare", "render-chunk", "merge"], required=True)
     ap.add_argument("--chunk-id", default="00")
     ap.add_argument("--start", type=int, default=0)
     ap.add_argument("--end", type=int, default=0)
     args = ap.parse_args()
-    if args.stage == "prepare":
+    if args.stage == "detect":
+        run_detect()
+    elif args.stage == "prepare":
         run_prepare()
     elif args.stage == "render-chunk":
         run_render_chunk(args.chunk_id, args.start, args.end)
