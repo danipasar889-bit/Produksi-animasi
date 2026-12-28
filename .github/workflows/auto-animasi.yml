@@ -123,11 +123,6 @@ on:
         required: true
         default: "gemini-2.5-flash-preview-tts"
         type: string
-      simpan_ke_repo:
-        description: "Commit folder cerita (kode, naskah, timestamp) ke repo setelah selesai?"
-        required: false
-        default: false
-        type: boolean
 
 permissions:
   contents: write
@@ -242,6 +237,7 @@ jobs:
             ${{ steps.prep.outputs.project_dir }}/naskah_tts.txt
             ${{ steps.prep.outputs.project_dir }}/script.txt
             ${{ steps.prep.outputs.project_dir }}/timestamp_estimasi.srt
+          retention-days: 1
 
       - name: Upload Bundle Proyek untuk 20 Server Render
         if: steps.prep.outputs.should_render == 'true'
@@ -425,7 +421,7 @@ jobs:
             [ -f "$f" ] && cp "$f" _upload_berkas/
           done
 
-      - name: Terbitkan Video MP4 ke GitHub Releases (Unduh 1 Klik Tanpa ZIP)
+      - name: Terbitkan Video MP4 ke Releases & Auto-Hapus Video Lama
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
@@ -442,6 +438,14 @@ jobs:
               --notes "$NOTES" \
               --latest
           fi
+
+          # Auto-hapus Release & Tag lama (hanya sisakan 3 video terbaru)
+          OLD_TAGS=$(gh release list --repo "${{ github.repository }}" --limit 100 --json tagName --jq '.[].tagName' | grep '^video-' | tail -n +4 || true)
+          for OLD_TAG in $OLD_TAGS; do
+            echo "Menghapus release & tag lama: $OLD_TAG"
+            gh release delete "$OLD_TAG" --yes --cleanup-tag --repo "${{ github.repository }}" || true
+          done
+
           REL_URL=$(gh release view "$TAG" --repo "${{ github.repository }}" --json url -q .url)
           DL_URL="${REL_URL/\/tag\//\/download\/}/${SLUG}.mp4"
           {
@@ -449,13 +453,15 @@ jobs:
             echo "### Unduh Video MP4 (1 Klik Tanpa ZIP)"
             echo "- **Unduh Langsung MP4:** $DL_URL"
             echo "- **Halaman Release:** $REL_URL"
+            echo "- *Release lama otomatis dibersihkan (maksimal 3 video terbaru tersimpan).*"
           } >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Upload Berkas Pendukung (Naskah, Subtitle, Audio, Kode)
+      - name: Upload Berkas Pendukung (Auto-Hapus 1 Hari)
         uses: actions/upload-artifact@v4
         with:
           name: berkas-${{ needs.prepare.outputs.story_slug }}-${{ github.run_number }}
           path: _upload_berkas/
+          retention-days: 1
           if-no-files-found: ignore
 
       - name: Hapus Artifact Sementara (part-* & bundle-cerita)
@@ -478,13 +484,3 @@ jobs:
                 });
               }
             }
-
-      - name: Simpan Folder Proyek ke Repo (Opsional)
-        if: inputs.simpan_ke_repo == true
-        run: |
-          PDIR="${{ needs.prepare.outputs.project_dir }}"
-          git config user.name "Auto Studio Bot"
-          git config user.email "actions@github.com"
-          git add "$PDIR/naskah_tts.txt" "$PDIR/script.txt" "$PDIR/timestamp_"*.srt \
-                  "$PDIR/words.json" "$PDIR/"*.ts "$PDIR/"*.tsx "$PDIR/"*.js "$PDIR/suara.py" 2>/dev/null || true
-          git diff --cached --quiet || (git commit -m "auto: proyek ${{ needs.prepare.outputs.story_slug }}" && git push)
