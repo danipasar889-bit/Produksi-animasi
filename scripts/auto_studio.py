@@ -24,6 +24,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 ACTIVE_MODELS: dict[str, str] = {}
+EL_BASE = "https" + "://api.elevenlabs.io/v1"
+LOCAL_HOST = "http" + "://127.0.0.1"
 
 
 def env(name: str, default: str = "") -> str:
@@ -301,7 +303,7 @@ def resolve_elevenlabs_voice_id(api_key: str, voice_input: str) -> str:
     if len(v) >= 16 and re.fullmatch(r"[A-Za-z0-9]+", v):
         return v
     req = urllib.request.Request(
-        "[https://api.elevenlabs.io/v1/voices](https://api.elevenlabs.io/v1/voices)",
+        f"{EL_BASE}/voices",
         headers={"xi-api-key": api_key, "Accept": "application/json"},
     )
     try:
@@ -338,7 +340,7 @@ def generate_tts_elevenlabs(
         "voice_settings": {"stability": 0.5, "similarity_boost": 0.75, "style": 0.15, "use_speaker_boost": True},
     }).encode("utf-8")
 
-    url_ts = f"[https://api.elevenlabs.io/v1/text-to-speech/](https://api.elevenlabs.io/v1/text-to-speech/){urllib.parse.quote(voice_id)}/with-timestamps?output_format=mp3_44100_128"
+    url_ts = f"{EL_BASE}/text-to-speech/{urllib.parse.quote(voice_id)}/with-timestamps?output_format=mp3_44100_128"
     print(f"Memanggil ElevenLabs API (model={model_id}, voice_id={voice_id})...", flush=True)
     req = urllib.request.Request(
         url_ts, data=payload, method="POST",
@@ -359,7 +361,7 @@ def generate_tts_elevenlabs(
         err_body = he.read().decode("utf-8", errors="ignore")[:500]
         if he.code in (404, 422):
             print(f"Endpoint /with-timestamps gagal ({he.code}), mencoba endpoint standar...", flush=True)
-            url_std = f"[https://api.elevenlabs.io/v1/text-to-speech/](https://api.elevenlabs.io/v1/text-to-speech/){urllib.parse.quote(voice_id)}?output_format=mp3_44100_128"
+            url_std = f"{EL_BASE}/text-to-speech/{urllib.parse.quote(voice_id)}?output_format=mp3_44100_128"
             req2 = urllib.request.Request(
                 url_std, data=payload, method="POST",
                 headers={"xi-api-key": api_key, "Content-Type": "application/json", "Accept": "audio/mpeg"},
@@ -442,7 +444,6 @@ Kembalikan HANYA JSON valid:
 
 
 def generate_auto_timestamp_for_script(client, types, text_model: str, naskah_bersih: str) -> dict:
-    """Membuat slug cerita + timestamp SRT otomatis oleh AI ketika pengguna mengisi naskah sendiri."""
     prompt = f"""Buat nama folder singkat dan timestamp SRT otomatis untuk naskah Bahasa Indonesia berikut.
 Tempo bicara natural ~2.5 kata/detik ditambah jeda singkat di koma/titik. Jangan mengubah kata-kata naskah.
 
@@ -706,7 +707,7 @@ def export_render_plan(story_dir: Path, scale: float, max_servers: int, check_st
             browser = pw.chromium.launch(headless=True, args=flags, executable_path=chrome_exec)
             try:
                 page = browser.new_page(viewport={"width": 400, "height": 700})
-                page.goto(f"[http://127.0.0.1](http://127.0.0.1):{srv.server_address[1]}/{html.name}")
+                page.goto(f"{LOCAL_HOST}:{srv.server_address[1]}/{html.name}")
                 opts = {"width": W, "height": H, "ringan": hp.LINUX}
                 if spoken:
                     opts.update(words=spoken["words"], voiceEnd=spoken["end"])
