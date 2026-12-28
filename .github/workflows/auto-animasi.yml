@@ -71,7 +71,7 @@ on:
       model_teks:
         description: "Model Gemini pembuat naskah & kode 3D"
         required: true
-        default: "gemini-3.8-flash"
+        default: "gemini-helium"
         type: string
       model_tts:
         description: "Model Gemini TTS (otomatis cari pengganti jika 404)"
@@ -239,11 +239,13 @@ jobs:
           else
             export SKALA_RENDER="0.67"
           fi
+          # Hapus salinan lokal voice.wav agar chunk tetap video-only tapi words.json (subtitle & durasi) tetap dimuat
+          rm -f "stories/${{ needs.prepare.outputs.story_slug }}/voice.wav"
           python3 scripts/render.py "${{ needs.prepare.outputs.story_slug }}" \
             --video "part_${{ matrix.id }}.mp4" \
             --frames "${{ matrix.start }}-${{ matrix.end }}" \
             --scale "$SKALA_RENDER" \
-            --no-voice --no-music --no-sfx
+            --no-music --no-sfx
 
       - name: Upload Potongan Video part-${{ matrix.id }}
         uses: actions/upload-artifact@v4
