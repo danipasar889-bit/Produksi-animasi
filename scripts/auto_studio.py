@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Pipeline paralel 20 server Studio Stickman 3D via Gemini API + ElevenLabs API."""
+"""Pipeline paralel 20 server Universal (stickman-3d, Remotion, Custom) via Gemini + ElevenLabs."""
 
 from __future__ import annotations
 
@@ -11,6 +11,7 @@ import http.server
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import threading
@@ -32,10 +33,11 @@ def env(name: str, default: str = "") -> str:
     return (os.environ.get(name) or default).strip()
 
 
-def run_cmd(cmd: list[str], cwd: Path = ROOT, check: bool = True) -> subprocess.CompletedProcess:
-    print(f"$ {' '.join(cmd)}", flush=True)
+def run_cmd(cmd: list[str] | str, cwd: Path = ROOT, check: bool = True, shell: bool = False) -> subprocess.CompletedProcess:
+    label = cmd if isinstance(cmd, str) else " ".join(cmd)
+    print(f"$ {label}", flush=True)
     proc = subprocess.Popen(
-        cmd, cwd=str(cwd), stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1
+        cmd, cwd=str(cwd), stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1, shell=shell
     )
     lines: list[str] = []
     assert proc.stdout is not None
@@ -45,7 +47,7 @@ def run_cmd(cmd: list[str], cwd: Path = ROOT, check: bool = True) -> subprocess.
     rc = proc.wait()
     out = "".join(lines)
     if check and rc != 0:
-        raise RuntimeError(f"Perintah gagal (exit {rc}): {' '.join(cmd)}")
+        raise RuntimeError(f"Perintah gagal (exit {rc}): {label}")
     return subprocess.CompletedProcess(cmd, rc, stdout=out, stderr="")
 
 
@@ -81,19 +83,40 @@ def strip_tts_tags(text: str) -> str:
     return " ".join(re.sub(r"\[[^\]]+\]", " ", text).split())
 
 
+def parse_duration_seconds(raw: str) -> int | None:
+    s = (raw or "").strip().lower()
+    if not s:
+        return None
+    m_colon = re.fullmatch(r"(\d+)\s*:\s*(\d{1,2})", s)
+    if m_colon:
+        return max(10, min(600, int(m_colon.group(1)) * 60 + int(m_colon.group(2))))
+    total, matched = 0.0, False
+    m_min = re.search(r"(\d+(?:[.,]\d+)?)\s*(?:menit|mnt|min|m)\b", s)
+    if m_min:
+        total += float(m_min.group(1).replace(",", ".")) * 60.0
+        matched = True
+    m_sec = re.search(r"(\d+(?:[.,]\d+)?)\s*(?:detik|dtk|sec|s|d)\b", s)
+    if m_sec:
+        total += float(m_sec.group(1).replace(",", "."))
+        matched = True
+    if matched and total > 0:
+        return max(10, min(600, int(round(total))))
+    m_num = re.search(r"(\d+(?:[.,]\d+)?)", s)
+    return max(10, min(600, int(round(float(m_num.group(1).replace(",", ".")))))) if m_num else None
+
+
 def slugify(text: str, max_len: int = 32) -> str:
     s = re.sub(r"[^a-z0-9]+", "-", (text or "").lower()).strip("-")
     return s[:max_len].rstrip("-") if len(s) > max_len else s
 
 
 def auto_story_slug(raw_name: str, ai_slug: str = "", fallback_text: str = "") -> str:
-    for candidate in (raw_name, ai_slug):
-        s = slugify(candidate)
+    for cand in (raw_name, ai_slug):
+        s = slugify(cand)
         if s:
             return s
     words = re.findall(r"[a-zA-Z0-9]+", strip_tts_tags(fallback_text))[:4]
-    s = slugify("-".join(words))
-    return s or f"cerita-{datetime.now().strftime('%Y%m%d-%H%M')}"
+    return slugify("-".join(words)) or f"cerita-{datetime.now().strftime('%Y%m%d-%H%M')}"
 
 
 def prep_text_for_elevenlabs(naskah_tts: str, model_id: str) -> str:
@@ -117,6 +140,66 @@ def extract_json(raw: str) -> dict:
         return json.loads(m.group(0))
 
 
+def detect_adapter() -> dict:
+    """Auto-deteksi adapter render: studio.json -> stickman3d -> remotion -> custom."""
+    cfg_path = ROOT / "studio.json"
+    if cfg_path.exists():
+        cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
+        cfg.setdefault("engine", "custom")
+        cfg.setdefault("projects_dir", "proyek" if (ROOT / "proyek").exists() else "stories")
+        print(f"Adapter dari studio.json: {cfg['engine']}", flush=True)
+        return cfg
+
+    if (ROOT / "scripts" / "render.py").exists() and ((ROOT / "hp" / "hp.py").exists() or (ROOT / "engine").exists()):
+        print("Adapter terdeteksi otomatis: stickman3d (Playwright + scripts/render.py)", flush=True)
+        return {"engine": "stickman3d", "projects_dir": "stories"}
+
+    pkg_path = ROOT / "package.json"
+    if pkg_path.exists():
+        pkg_txt = pkg_path.read_text(encoding="utf-8", errors="ignore").lower()
+        if '"remotion"' in pkg_txt or '"@remotion/cli"' in pkg_txt:
+            pdir = "proyek" if (ROOT / "proyek").exists() else "stories"
+            print(f"Adapter terdeteksi otomatis: remotion (projects_dir={pdir})", flush=True)
+            return {"engine": "remotion", "projects_dir": pdir}
+
+    pdir = "proyek" if (ROOT / "proyek").exists() else "stories"
+    print(f"Adapter terdeteksi otomatis: custom (projects_dir={pdir})", flush=True)
+    return {"engine": "custom", "projects_dir": pdir}
+
+
+def detect_remotion_meta(adapter: dict) -> tuple[str, str]:
+    entry = adapter.get("entry") or ""
+    if not entry:
+        for cand in ("src/index.ts", "src/index.tsx", "src/Root.tsx", "src/Root.ts", "index.ts", "index.tsx"):
+            if (ROOT / cand).exists():
+                entry = cand
+                break
+    comp = adapter.get("composition") or ""
+    if not comp:
+        found: list[str] = []
+        for root_dir in (ROOT / "src", ROOT):
+            if not root_dir.exists():
+                continue
+            for p in sorted(root_dir.glob("*.tsx")) + sorted(root_dir.glob("*.ts")):
+                txt = p.read_text(encoding="utf-8", errors="ignore")
+                found.extend(re.findall(r'<Composition[^>]*\bid=["\']([^"\']+)["\']', txt))
+            if found:
+                break
+        if "Cerita" in found:
+            comp = "Cerita"
+        elif found:
+            comp = found[0]
+        else:
+            comp = "Cerita"
+    return entry or "src/index.ts", comp
+
+
+def resolve_dimensions(orientasi: str, scale: float) -> tuple[int, int]:
+    is_land = "lanskap" in orientasi.lower() or "16:9" in orientasi
+    bw, bh = (1920, 1080) if is_land else (1080, 1920)
+    return int(round(bw * scale / 2)) * 2, int(round(bh * scale / 2)) * 2
+
+
 def list_api_models(client) -> list[str]:
     names = []
     try:
@@ -135,10 +218,7 @@ def generate_with_fallback(client, preferred_model: str, contents, config, kind:
     if preferred_model not in candidates:
         candidates.append(preferred_model)
 
-    fetched_fallbacks = False
-    last_err = None
-    idx = 0
-
+    fetched_fallbacks, last_err, idx = False, None, 0
     while idx < len(candidates):
         model_name = candidates[idx]
         idx += 1
@@ -171,10 +251,7 @@ def generate_with_fallback(client, preferred_model: str, contents, config, kind:
             fetched_fallbacks = True
             avail = list_api_models(client)
             if kind == "tts":
-                found = sorted(
-                    [m for m in avail if "tts" in m.lower()],
-                    key=lambda x: ("flash" not in x.lower(), x),
-                )
+                found = sorted([m for m in avail if "tts" in m.lower()], key=lambda x: ("flash" not in x.lower(), x))
             else:
                 skip = (
                     "tts", "embed", "imagen", "veo", "aqa", "robotics",
@@ -187,7 +264,6 @@ def generate_with_fallback(client, preferred_model: str, contents, config, kind:
                 if f not in candidates:
                     candidates.append(f)
             print(f"Daftar antrean model {kind}: {', '.join(candidates[:10])}", flush=True)
-
     raise last_err
 
 
@@ -215,10 +291,10 @@ def words_json_to_srt(words_data: dict, max_words_per_line: int = 7) -> str:
             buf = []
     if buf:
         blocks.append(buf)
-    lines = []
-    for idx, b in enumerate(blocks, 1):
-        txt = " ".join(x["w"] for x in b)
-        lines.append(f"{idx}\n{format_srt_time(b[0]['s'])} --> {format_srt_time(b[-1]['e'])}\n{txt}\n")
+    lines = [
+        f"{idx}\n{format_srt_time(b[0]['s'])} --> {format_srt_time(b[-1]['e'])}\n{' '.join(x['w'] for x in b)}\n"
+        for idx, b in enumerate(blocks, 1)
+    ]
     return "\n".join(lines).strip() + "\n"
 
 
@@ -228,9 +304,7 @@ def estimate_words_json(clean_script: str, total_dur: float | None = None) -> di
         return {"script": "", "words": [], "end": 0.0}
     dur = total_dur if total_dur and total_dur > 0 else max(2.0, len(tokens) / 2.5)
     weights = [max(2, len(re.sub(r"[^\w]", "", w))) + (2 if w[-1:] in ".,!?" else 0) for w in tokens]
-    tot = sum(weights)
-    cur = 0.05
-    span = max(0.5, dur - 0.1)
+    tot, cur, span = sum(weights), 0.05, max(0.5, dur - 0.1)
     words_out = []
     for w, wt in zip(tokens, weights):
         nxt = min(dur, cur + span * (wt / tot))
@@ -244,8 +318,7 @@ def estimate_words_json(clean_script: str, total_dur: float | None = None) -> di
 
 def audio_duration(wav_path: Path) -> float:
     r = subprocess.run(
-        ["ffprobe", "-v", "error", "-show_entries", "format=duration",
-         "-of", "default=noprint_wrappers=1:nokey=1", str(wav_path)],
+        ["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "default=noprint_wrappers=1:nokey=1", str(wav_path)],
         capture_output=True, text=True, check=True,
     )
     return float(r.stdout.strip())
@@ -276,20 +349,19 @@ def map_tokens_to_script(spoken_tokens: list[dict], clean_script: str, dur: floa
             t_end = min(dur, t_start + 0.25 * (end_idx - start_idx))
         chunk = target_words[start_idx:end_idx]
         weights = [max(2, len(bare(w))) for w in chunk]
-        tot = sum(weights)
-        cur = t_start
+        tot, cur = sum(weights), t_start
         for k, wt in enumerate(weights):
             nxt = cur + (t_end - t_start) * (wt / tot)
             mapped[start_idx + k] = (cur, max(nxt, cur + 0.05))
             cur = nxt
 
-    words_out = []
-    for w, (s, e) in zip(target_words, mapped):
-        words_out.append({"w": w, "s": round(max(0.0, s), 3), "e": round(min(dur, max(e, s + 0.05)), 3)})
+    words_out = [
+        {"w": w, "s": round(max(0.0, s), 3), "e": round(min(dur, max(e, s + 0.05)), 3)}
+        for w, (s, e) in zip(target_words, mapped)
+    ]
     for k in range(1, len(words_out)):
         if words_out[k - 1]["e"] > words_out[k]["s"]:
             words_out[k - 1]["e"] = words_out[k]["s"]
-
     return {
         "script": clean_script,
         "words": words_out,
@@ -302,32 +374,24 @@ def resolve_elevenlabs_voice_id(api_key: str, voice_input: str) -> str:
     v = (voice_input or "").strip()
     if len(v) >= 16 and re.fullmatch(r"[A-Za-z0-9]+", v):
         return v
-    req = urllib.request.Request(
-        f"{EL_BASE}/voices",
-        headers={"xi-api-key": api_key, "Accept": "application/json"},
-    )
+    req = urllib.request.Request(f"{EL_BASE}/voices", headers={"xi-api-key": api_key, "Accept": "application/json"})
     try:
         with urllib.request.urlopen(req, timeout=30) as resp:
             voices = json.loads(resp.read().decode("utf-8")).get("voices") or []
     except Exception as exc:
         print(f"Peringatan: gagal ambil daftar suara ElevenLabs ({exc}), pakai default.", flush=True)
         return v or "JBFqnCBsd6RMkjVDRZzb"
-
     if not voices:
         return v or "JBFqnCBsd6RMkjVDRZzb"
     if v and v.lower() != "otomatis":
         vl = v.lower()
         for item in voices:
             if (item.get("voice_id") or "").lower() == vl or (item.get("name") or "").lower() == vl:
-                print(f"Suara ElevenLabs: {item.get('name')} ({item.get('voice_id')})", flush=True)
                 return item["voice_id"]
         for item in voices:
             if vl in (item.get("name") or "").lower():
-                print(f"Suara ElevenLabs cocok parsial: {item.get('name')} ({item.get('voice_id')})", flush=True)
                 return item["voice_id"]
-    chosen = voices[0]
-    print(f"Memakai suara ElevenLabs default akun: {chosen.get('name')} ({chosen.get('voice_id')})", flush=True)
-    return chosen["voice_id"]
+    return voices[0]["voice_id"]
 
 
 def generate_tts_elevenlabs(
@@ -346,9 +410,7 @@ def generate_tts_elevenlabs(
         url_ts, data=payload, method="POST",
         headers={"xi-api-key": api_key, "Content-Type": "application/json", "Accept": "application/json"},
     )
-    alignment = None
-    raw_mp3 = out_wav.parent / "_el_raw.mp3"
-
+    alignment, raw_mp3 = None, out_wav.parent / "_el_raw.mp3"
     try:
         with urllib.request.urlopen(req, timeout=120) as resp:
             body = json.loads(resp.read().decode("utf-8"))
@@ -360,17 +422,13 @@ def generate_tts_elevenlabs(
     except urllib.error.HTTPError as he:
         err_body = he.read().decode("utf-8", errors="ignore")[:500]
         if he.code in (404, 422):
-            print(f"Endpoint /with-timestamps gagal ({he.code}), mencoba endpoint standar...", flush=True)
             url_std = f"{EL_BASE}/text-to-speech/{urllib.parse.quote(voice_id)}?output_format=mp3_44100_128"
             req2 = urllib.request.Request(
                 url_std, data=payload, method="POST",
                 headers={"xi-api-key": api_key, "Content-Type": "application/json", "Accept": "audio/mpeg"},
             )
-            try:
-                with urllib.request.urlopen(req2, timeout=120) as resp2:
-                    raw_mp3.write_bytes(resp2.read())
-            except urllib.error.HTTPError as he2:
-                raise RuntimeError(f"ElevenLabs error {he2.code}: {he2.read().decode('utf-8', errors='ignore')[:500]}") from he2
+            with urllib.request.urlopen(req2, timeout=120) as resp2:
+                raw_mp3.write_bytes(resp2.read())
         else:
             raise RuntimeError(f"ElevenLabs error {he.code}: {err_body}") from he
 
@@ -398,27 +456,182 @@ def generate_tts_elevenlabs(
     return None
 
 
-def generate_script_and_timestamp(client, types, text_model: str, idea: str, visual_note: str) -> dict:
-    ref_p = ROOT / "references" / "script.md"
-    ref_script = ref_p.read_text(encoding="utf-8")[:6000] if ref_p.exists() else ""
-    prompt = f"""Kamu adalah penulis naskah video animasi pendek vertikal (9:16) Bahasa Indonesia untuk engine stickman-3d.
+def generate_tts_gemini(
+    api_key: str, genai, types, tts_model: str, naskah_tts: str, voice_name: str, style_hint: str, out_wav: Path
+) -> None:
+    tts_prompt = f"TTS the following Indonesian transcript verbatim as audio only ({style_hint}):\n\n{naskah_tts}"
+    resp, last_err = None, None
+    for api_ver, use_cfg in (("v1beta", True), ("v1alpha", True), ("v1beta", False)):
+        try:
+            print(f"Memanggil Gemini TTS API ({tts_model}, endpoint={api_ver}, speech_config={use_cfg}, suara={voice_name})...", flush=True)
+            tts_client = genai.Client(api_key=api_key, http_options={"api_version": api_ver})
+            cfg = (
+                types.GenerateContentConfig(
+                    response_modalities=["AUDIO"],
+                    speech_config=types.SpeechConfig(
+                        voice_config=types.VoiceConfig(prebuilt_voice_config=types.PrebuiltVoiceConfig(voice_name=voice_name))
+                    ),
+                )
+                if use_cfg
+                else types.GenerateContentConfig(response_modalities=["AUDIO"])
+            )
+            resp = generate_with_fallback(tts_client, tts_model, tts_prompt, cfg, kind="tts")
+            break
+        except Exception as exc:
+            last_err = exc
+            print(f"Endpoint {api_ver} (speech_config={use_cfg}) gagal: {str(exc)[:220]}", flush=True)
+    if resp is None:
+        raise last_err
 
-PANDUAN NASKAH ENGINE:
-{ref_script}
+    audio_bytes, mime_type = None, ""
+    for cand in resp.candidates or []:
+        for part in cand.content.parts or []:
+            if getattr(part, "inline_data", None) and part.inline_data.data:
+                audio_bytes, mime_type = part.inline_data.data, part.inline_data.mime_type or ""
+                break
+        if audio_bytes:
+            break
+    if not audio_bytes:
+        raise RuntimeError("Gemini TTS API tidak mengembalikan data audio.")
+    if isinstance(audio_bytes, str):
+        audio_bytes = base64.b64decode(audio_bytes)
+
+    raw_tmp = out_wav.parent / "_tts_raw.wav"
+    if audio_bytes[:4] == b"RIFF" or "wav" in mime_type.lower():
+        raw_tmp.write_bytes(audio_bytes)
+    elif "mp3" in mime_type.lower() or "mpeg" in mime_type.lower():
+        raw_tmp = out_wav.parent / "_tts_raw.mp3"
+        raw_tmp.write_bytes(audio_bytes)
+    else:
+        rate_m = re.search(r"rate=(\d+)", mime_type)
+        with wave.open(str(raw_tmp), "wb") as wf:
+            wf.setnchannels(1)
+            wf.setsampwidth(2)
+            wf.setframerate(int(rate_m.group(1)) if rate_m else 24000)
+            wf.writeframes(audio_bytes)
+
+    run_cmd([
+        "ffmpeg", "-y", "-v", "error", "-i", str(raw_tmp),
+        "-af", "loudnorm=I=-16:TP=-1.5:LRA=11", "-ar", "48000", "-ac", "2", "-c:a", "pcm_s16le", str(out_wav),
+    ])
+    raw_tmp.unlink(missing_ok=True)
+    print(f"Dubbing Gemini TTS selesai: {out_wav} ({audio_duration(out_wav):.2f}s)", flush=True)
+
+
+def align_words_with_audio(wav_path: Path, clean_script: str = "") -> dict:
+    dur = audio_duration(wav_path)
+    try:
+        from faster_whisper import WhisperModel
+
+        print("Menyelaraskan timestamp per kata otomatis dengan faster-whisper...", flush=True)
+        model = WhisperModel("small", device="cpu", compute_type="int8")
+        segs, _ = model.transcribe(str(wav_path), language="id", word_timestamps=True, vad_filter=True)
+        asr_words = [
+            {"w": w.word.strip(), "s": float(w.start), "e": float(w.end)}
+            for seg in segs for w in (seg.words or []) if w.word.strip()
+        ]
+        if not asr_words:
+            raise RuntimeError("Whisper tidak mendeteksi kata.")
+        if clean_script.strip():
+            return map_tokens_to_script(asr_words, clean_script.strip(), dur, source_tag="whisper")
+        return {
+            "script": " ".join(x["w"] for x in asr_words),
+            "words": [
+                {"w": x["w"], "s": round(max(0.0, x["s"]), 3), "e": round(min(dur, max(x["e"], x["s"] + 0.05)), 3)}
+                for x in asr_words
+            ],
+            "end": round(max(dur, asr_words[-1]["e"]), 3),
+            "dari": "whisper-auto",
+        }
+    except Exception as exc:
+        print(f"Peringatan Whisper gagal ({exc}), pakai estimasi proporsional otomatis.", flush=True)
+        if not clean_script.strip():
+            raise RuntimeError("Gagal menyalin audio dengan Whisper dan naskah kosong.") from exc
+        return estimate_words_json(clean_script.strip(), total_dur=dur)
+
+
+def build_skill_context(adapter: dict) -> str:
+    """Memindai SKILL.md, seluruh references/*.md, contoh proyek, dan aset secara otomatis."""
+    chunks: list[str] = []
+    budget = 45000
+
+    def add_chunk(title: str, content: str, cap: int = 12000) -> None:
+        nonlocal budget
+        if not content.strip() or budget <= 0:
+            return
+        piece = content[: min(cap, budget)]
+        chunks.append(f"=== {title} ===\n{piece}")
+        budget -= len(piece)
+
+    if (ROOT / "SKILL.md").exists():
+        add_chunk("SKILL.md", (ROOT / "SKILL.md").read_text(encoding="utf-8", errors="ignore"), 16000)
+
+    ref_dir = ROOT / "references"
+    if ref_dir.exists():
+        for md in sorted(ref_dir.rglob("*.md")):
+            rel = md.relative_to(ROOT).as_posix()
+            add_chunk(rel, md.read_text(encoding="utf-8", errors="ignore"), 8000)
+
+    if (ROOT / "package.json").exists():
+        add_chunk("package.json", (ROOT / "package.json").read_text(encoding="utf-8", errors="ignore"), 2500)
+
+    # Contoh proyek otomatis (stories/, proyek/, atau src/)
+    sample_files: list[Path] = []
+    for base_name in (adapter.get("projects_dir", "stories"), "stories", "proyek"):
+        base_p = ROOT / base_name
+        if base_p.exists():
+            subs = [d for d in sorted(base_p.iterdir()) if d.is_dir() and not d.name.startswith(".")]
+            if subs:
+                for ext in ("*.ts", "*.tsx", "*.js", "*.py"):
+                    sample_files.extend(sorted(subs[0].glob(ext)))
+                break
+    if not sample_files and (ROOT / "src").exists():
+        for ext in ("*.tsx", "*.ts", "*.js"):
+            sample_files.extend(sorted((ROOT / "src").glob(ext))[:4])
+    for sp in sample_files[:6]:
+        add_chunk(f"CONTOH {sp.relative_to(ROOT).as_posix()}", sp.read_text(encoding="utf-8", errors="ignore"), 5000)
+
+    # Daftar aset dan skrip yang tersedia
+    asset_lines = []
+    for dname in ("tekstur", "textures", "bunyi", "sfx", "music", "audio", "assets", "public", "scripts"):
+        dp = ROOT / dname
+        if dp.exists() and dp.is_dir():
+            files = sorted(p.name for p in dp.iterdir() if p.is_file() and not p.name.startswith("."))[:60]
+            if files:
+                asset_lines.append(f"- {dname}/: {', '.join(files)}")
+    if asset_lines:
+        add_chunk("ASET & SKRIP TERSEDIA DI REPO", "\n".join(asset_lines), 4000)
+
+    return "\n\n".join(chunks)
+
+
+def generate_script_and_timestamp(
+    client, types, text_model: str, idea: str, visual_note: str, target_dur: int, orientasi: str, gaya_visual: str
+) -> dict:
+    ref_txt = ""
+    for cand in (ROOT / "references" / "script.md", ROOT / "references" / "naskah.md", ROOT / "SKILL.md"):
+        if cand.exists():
+            ref_txt = cand.read_text(encoding="utf-8", errors="ignore")[:5000]
+            break
+    min_w = max(18, int(round(target_dur * 2.1)))
+    max_w = max(min_w + 8, int(round(target_dur * 2.6)))
+    prompt = f"""Kamu adalah penulis naskah video animasi Bahasa Indonesia yang mengikuti panduan skill di repo ini.
+
+PANDUAN SKILL:
+{ref_txt}
 
 TUGAS:
 Berdasarkan ide cerita di bawah, buatlah:
-1. `slug_cerita`: Nama folder singkat 2-4 kata huruf kecil tanpa spasi pakai tanda hubung (misal: `jam-warung-kopi`).
-2. `naskah_tts`: Naskah lengkap Bahasa Indonesia natural (target 20-45 detik, ~50-110 kata) dilengkapi tag ekspresi/jeda dalam kurung siku bahasa Inggris, misal: [warmly], [softly], [curious], [nervous], [excited], [sigh], [chuckle], [short pause], [pause], [whispering].
+1. `slug_cerita`: Nama folder singkat 2-4 kata huruf kecil tanpa spasi pakai tanda hubung (misal: `timun-mas-sakti`).
+2. `naskah_tts`: Naskah lengkap Bahasa Indonesia natural (target WAJIB sekitar {target_dur} detik, sekitar {min_w}-{max_w} kata termasuk jeda) dilengkapi tag ekspresi/jeda dalam kurung siku bahasa Inggris, misal: [warmly], [softly], [curious], [nervous], [excited], [sigh], [chuckle], [short pause], [pause], [whispering].
 3. `naskah_bersih`: Teks yang SAMA PERSIS kata per kata dengan `naskah_tts`, tetapi SEMUA tag [...] dihapus.
-4. `timestamp_srt`: Timestamp SRT standar (HH:MM:SS,mmm --> HH:MM:SS,mmm) untuk seluruh kalimat `naskah_bersih` (~2.5 kata/detik + jeda).
+4. `timestamp_srt`: Timestamp SRT standar (HH:MM:SS,mmm --> HH:MM:SS,mmm) untuk seluruh kalimat `naskah_bersih` dengan total durasi mendekati {target_dur} detik.
 5. `arahan_gaya_tts`: Instruksi singkat 1 kalimat bahasa Inggris untuk gaya baca TTS.
 
-IDE CERITA:
-{idea}
-
-CATATAN VISUAL TAMBAHAN:
-{visual_note or "(tidak ada)"}
+IDE CERITA: {idea}
+ORIENTASI: {orientasi}
+GAYA VISUAL: {gaya_visual or "(ikuti panduan skill)"}
+CATATAN VISUAL: {visual_note or "(tidak ada)"}
 
 Kembalikan HANYA JSON valid:
 {{
@@ -439,12 +652,12 @@ Kembalikan HANYA JSON valid:
         raise RuntimeError("Gemini tidak mengembalikan naskah_tts.")
     data["naskah_bersih"] = strip_tts_tags(data.get("naskah_bersih") or data["naskah_tts"])
     if not data.get("timestamp_srt"):
-        data["timestamp_srt"] = words_json_to_srt(estimate_words_json(data["naskah_bersih"]))
+        data["timestamp_srt"] = words_json_to_srt(estimate_words_json(data["naskah_bersih"], total_dur=target_dur))
     return data
 
 
 def generate_auto_timestamp_for_script(client, types, text_model: str, naskah_bersih: str) -> dict:
-    prompt = f"""Buat nama folder singkat dan timestamp SRT otomatis untuk naskah Bahasa Indonesia berikut.
+    prompt = f"""Buat nama folder singkat dan timestamp SRT otomatis mengikuti panjang alami naskah Bahasa Indonesia berikut.
 Tempo bicara natural ~2.5 kata/detik ditambah jeda singkat di koma/titik. Jangan mengubah kata-kata naskah.
 
 NASKAH:
@@ -467,171 +680,61 @@ Kembalikan HANYA JSON valid:
             return data
     except Exception as exc:
         print(f"Peringatan: pembuatan timestamp AI gagal ({exc}), pakai estimasi otomatis.", flush=True)
-    return {
-        "slug_cerita": "",
-        "timestamp_srt": words_json_to_srt(estimate_words_json(naskah_bersih)),
-    }
-
-
-def generate_tts_gemini(
-    api_key: str, genai, types, tts_model: str, naskah_tts: str, voice_name: str, style_hint: str, out_wav: Path
-) -> None:
-    tts_prompt = f"TTS the following Indonesian transcript verbatim as audio only ({style_hint}):\n\n{naskah_tts}"
-    resp, last_err = None, None
-    for api_ver, use_cfg in (("v1beta", True), ("v1alpha", True), ("v1beta", False)):
-        try:
-            print(f"Memanggil Gemini TTS API ({tts_model}, endpoint={api_ver}, speech_config={use_cfg}, suara={voice_name})...", flush=True)
-            tts_client = genai.Client(api_key=api_key, http_options={"api_version": api_ver})
-            cfg = (
-                types.GenerateContentConfig(
-                    response_modalities=["AUDIO"],
-                    speech_config=types.SpeechConfig(
-                        voice_config=types.VoiceConfig(
-                            prebuilt_voice_config=types.PrebuiltVoiceConfig(voice_name=voice_name)
-                        )
-                    ),
-                )
-                if use_cfg
-                else types.GenerateContentConfig(response_modalities=["AUDIO"])
-            )
-            resp = generate_with_fallback(tts_client, tts_model, tts_prompt, cfg, kind="tts")
-            break
-        except Exception as exc:
-            last_err = exc
-            print(f"Endpoint {api_ver} (speech_config={use_cfg}) gagal: {str(exc)[:220]}", flush=True)
-    if resp is None:
-        raise last_err
-
-    audio_bytes, mime_type = None, ""
-    for cand in resp.candidates or []:
-        for part in cand.content.parts or []:
-            if getattr(part, "inline_data", None) and part.inline_data.data:
-                audio_bytes = part.inline_data.data
-                mime_type = part.inline_data.mime_type or ""
-                break
-        if audio_bytes:
-            break
-    if not audio_bytes:
-        raise RuntimeError("Gemini TTS API tidak mengembalikan data audio.")
-    if isinstance(audio_bytes, str):
-        audio_bytes = base64.b64decode(audio_bytes)
-
-    raw_tmp = out_wav.parent / "_tts_raw.wav"
-    if audio_bytes[:4] == b"RIFF" or "wav" in mime_type.lower():
-        raw_tmp.write_bytes(audio_bytes)
-    elif "mp3" in mime_type.lower() or "mpeg" in mime_type.lower():
-        raw_tmp = out_wav.parent / "_tts_raw.mp3"
-        raw_tmp.write_bytes(audio_bytes)
-    else:
-        rate_m = re.search(r"rate=(\d+)", mime_type)
-        sr = int(rate_m.group(1)) if rate_m else 24000
-        with wave.open(str(raw_tmp), "wb") as wf:
-            wf.setnchannels(1)
-            wf.setsampwidth(2)
-            wf.setframerate(sr)
-            wf.writeframes(audio_bytes)
-
-    run_cmd([
-        "ffmpeg", "-y", "-v", "error", "-i", str(raw_tmp),
-        "-af", "loudnorm=I=-16:TP=-1.5:LRA=11", "-ar", "48000", "-ac", "2", "-c:a", "pcm_s16le", str(out_wav),
-    ])
-    raw_tmp.unlink(missing_ok=True)
-    print(f"Dubbing Gemini TTS selesai: {out_wav} ({audio_duration(out_wav):.2f}s)", flush=True)
-
-
-def align_words_with_audio(wav_path: Path, clean_script: str = "") -> dict:
-    dur = audio_duration(wav_path)
-    try:
-        from faster_whisper import WhisperModel
-
-        print("Menyelaraskan timestamp per kata otomatis dengan faster-whisper...", flush=True)
-        model = WhisperModel("small", device="cpu", compute_type="int8")
-        segs, _ = model.transcribe(str(wav_path), language="id", word_timestamps=True, vad_filter=True)
-        asr_words = [
-            {"w": w.word.strip(), "s": float(w.start), "e": float(w.end)}
-            for seg in segs
-            for w in (seg.words or [])
-            if w.word.strip()
-        ]
-        if not asr_words:
-            raise RuntimeError("Whisper tidak mendeteksi kata.")
-        if clean_script.strip():
-            return map_tokens_to_script(asr_words, clean_script.strip(), dur, source_tag="whisper")
-        auto_script = " ".join(x["w"] for x in asr_words)
-        return {
-            "script": auto_script,
-            "words": [
-                {"w": x["w"], "s": round(max(0.0, x["s"]), 3), "e": round(min(dur, max(x["e"], x["s"] + 0.05)), 3)}
-                for x in asr_words
-            ],
-            "end": round(max(dur, asr_words[-1]["e"]), 3),
-            "dari": "whisper-auto",
-        }
-    except Exception as exc:
-        print(f"Peringatan Whisper gagal ({exc}), pakai estimasi proporsional otomatis.", flush=True)
-        if not clean_script.strip():
-            raise RuntimeError("Gagal menyalin audio dengan Whisper dan naskah kosong.") from exc
-        return estimate_words_json(clean_script.strip(), total_dur=dur)
-
-
-def build_skill_context() -> str:
-    chunks = []
-    if (ROOT / "SKILL.md").exists():
-        chunks.append(f"=== SKILL.md ===\n{(ROOT / 'SKILL.md').read_text(encoding='utf-8')}")
-    for ref_name in ("script.md", "storyboard.md", "real-dan-framing.md", "kit.md", "resep-dunia.md"):
-        p = ROOT / "references" / ref_name
-        if p.exists():
-            chunks.append(f"=== references/{ref_name} ===\n{p.read_text(encoding='utf-8')}")
-    for ex_name in ("story.ts", "dunia.ts", "suara.py"):
-        p = ROOT / "stories" / "mulai-dunia" / ex_name
-        if p.exists():
-            chunks.append(f"=== CONTOH stories/mulai-dunia/{ex_name} ===\n{p.read_text(encoding='utf-8')}")
-    tekstur = sorted(p.name for p in (ROOT / "tekstur").glob("*.jpg")) if (ROOT / "tekstur").exists() else []
-    bunyi = sorted(p.name for p in (ROOT / "bunyi").glob("*.mp3")) if (ROOT / "bunyi").exists() else []
-    chunks.append(f"=== ASET TEKSTUR TERSEDIA ===\n{', '.join(tekstur)}")
-    chunks.append(f"=== ASET BUNYI AMBIENCE TERSEDIA ===\n{', '.join(bunyi)}")
-    return "\n\n".join(chunks)
+    return {"slug_cerita": "", "timestamp_srt": words_json_to_srt(estimate_words_json(naskah_bersih))}
 
 
 def generate_story_code(
-    client, types, text_model: str, story_name: str, words_data: dict, visual_note: str, skill_context: str
+    client, types, text_model: str, adapter: dict, story_name: str, story_dir: Path,
+    words_data: dict, visual_note: str, orientasi: str, gaya_visual: str, fps: int, skill_context: str
 ) -> dict[str, str]:
-    prompt = f"""Kamu adalah sutradara dan developer TypeScript ahli untuk engine animasi 3D `stickman-3d`.
-Ikuti SEMUA aturan di `SKILL.md` dan `references/` dengan disiplin agar lulus build dan render WebGL tanpa error.
+    engine = adapter["engine"]
+    rel_dir = story_dir.relative_to(ROOT).as_posix()
+
+    if engine == "stickman3d":
+        engine_rules = (
+            "- Wajib menghasilkan minimal file `story.ts` (boleh tambah `dunia.ts` dan `suara.py`) di dalam folder proyek.\n"
+            "- Semua import engine memakai `@engine/...` persis seperti contoh.\n"
+            "- JANGAN pernah mengisi `map`/`normalMap`/`roughnessMap`/`bumpMap`/`aoMap` Three.js dengan Material, string, atau undefined.\n"
+            "- Patuhi Quality Gate di `SKILL.md` (wide shot <= 15%, close/medium/insert >= 65%, objek kunci `thing`, nama `sfx` valid)."
+        )
+    elif engine == "remotion":
+        entry, comp = detect_remotion_meta(adapter)
+        engine_rules = (
+            f"- Proyek memakai Remotion (entry: `{entry}`, composition target: `{comp}`, FPS: `{fps}`, orientasi: `{orientasi}`).\n"
+            f"- Tulis file animasi sesuai struktur di `SKILL.md` / contoh repo (boleh memakai path relatif dari root seperti `src/...` atau di dalam `{rel_dir}/...`).\n"
+            "- Pastikan tidak ada error TypeScript, semua tekstur/material Three.js valid, dan audio/subtitle selaras dengan `words.json`."
+        )
+    else:
+        engine_rules = (
+            f"- Ikuti persis struktur file dan konvensi pada `SKILL.md` serta contoh proyek di repo (folder proyek aktif: `{rel_dir}`).\n"
+            "- Pastikan seluruh kode langsung siap dijalankan tanpa error syntax atau missing import."
+        )
+
+    prompt = f"""Kamu adalah sutradara dan developer ahli yang mematuhi 100% panduan `SKILL.md` dan `references/` milik skill ini.
 
 {skill_context}
 
-=== TUGAS PROYEK BARU: stories/{story_name} ===
-Buat kode lengkap untuk cerita ini berdasarkan `words.json` final berikut:
+=== PROYEK BARU: {rel_dir} (Adapter: {engine}) ===
+WORDS.JSON FINAL (sinkron dengan dubbing):
 {json.dumps(words_data, ensure_ascii=False, indent=1)}
 
-CATATAN VISUAL PENGGUNA:
-{visual_note or "(bebas, buat sinematik, padat detail, dan sesuai cerita)"}
+PREFERENSI PENGGUNA:
+- Orientasi: {orientasi}
+- Gaya Visual: {gaya_visual or "(ikuti panduan SKILL.md)"}
+- FPS: {fps}
+- Catatan Visual: {visual_note or "(bebas, buat sinematik, padat detail, dan sesuai cerita)"}
 
-ATURAN WAJIB ANTI-CRASH & QUALITY GATE:
-1. Wajib menghasilkan minimal file `"story.ts"` (boleh tambah `"dunia.ts"` dan `"suara.py"`).
-2. Semua import engine memakai `@engine/...` persis seperti contoh di `stories/mulai-dunia/`.
-3. PENTING (cegah crash Three.js `Cannot read properties of undefined (reading 'elements')` di `_Matrix3.copy`):
-   - JANGAN pernah memasukkan `MeshStandardMaterial`, string, atau `undefined` ke properti `map`/`normalMap`/`roughnessMap`/`bumpMap`/`aoMap` milik material Three.js.
-   - Selalu pakai helper engine (`@engine/foto`, `@engine/materials`, `@engine/kit`) sesuai contoh di `stories/mulai-dunia/dunia.ts`.
-4. Penuhi komposisi sinematik:
-   - Wide shot <= 15% total durasi, jangan 2 wide shot berturut-turut.
-   - Close/medium/two/ots/insert >= 65% total durasi.
-   - Shot statis <= 3.4 detik; shot travelling (`flow`) <= 6.0 detik.
-   - Sertakan `thing` (objek kunci) di >= 40% shot dan minimal 1 shot `insert` khusus objek tersebut.
-   - Hanya pakai nama `sfx` yang valid di `scripts/sfx.py`.
-5. Jika membuat `"suara.py"`, hanya gunakan nama file dari daftar ASET BUNYI (ganti `.mp3` jadi `.wav`).
+ATURAN ADAPTER ({engine}):
+{engine_rules}
 
-Kembalikan HANYA JSON valid:
+Kembalikan HANYA JSON valid berisi peta nama file -> kode lengkap:
 {{
   "files": {{
-    "story.ts": "...kode lengkap...",
-    "dunia.ts": "...kode lengkap (opsional)...",
-    "suara.py": "...kode lengkap (opsional)..."
+    "nama_file_utama": "...kode lengkap..."
   }}
 }}
 """
-    print(f"Membuat kode adegan 3D dengan {ACTIVE_MODELS.get('text') or text_model}...", flush=True)
+    print(f"Membuat kode animasi [{engine}] dengan {ACTIVE_MODELS.get('text') or text_model}...", flush=True)
     resp = generate_with_fallback(
         client, text_model, prompt,
         types.GenerateContentConfig(response_mime_type="application/json", temperature=0.4),
@@ -639,17 +742,83 @@ Kembalikan HANYA JSON valid:
     )
     parsed = extract_json(resp.text)
     files = parsed.get("files") if isinstance(parsed.get("files"), dict) else parsed
-    if "story.ts" not in files:
-        raise RuntimeError("Respons Gemini tidak menyertakan story.ts.")
+    if not isinstance(files, dict) or not files:
+        raise RuntimeError("Respons Gemini tidak menyertakan file kode animasi.")
     return files
 
 
-def fix_story_code(client, types, text_model: str, story_dir: Path, error_log: str, words_data: dict) -> dict[str, str]:
-    current_files = {p.name: p.read_text(encoding="utf-8") for p in sorted(story_dir.glob("*.ts"))}
-    prompt = f"""Kode cerita 3D di bawah gagal saat build atau render Three.js.
+def write_generated_files(files: dict[str, str], story_dir: Path, adapter: dict) -> list[str]:
+    """Menulis file hasil AI dengan aman; file di luar story_dir dicatat untuk sinkronisasi ke 20 server."""
+    sync_rel_paths: list[str] = []
+    engine = adapter["engine"]
+    blocked_prefixes = (".git/", ".github/", "scripts/auto_studio.py")
+
+    for raw_name, content in files.items():
+        if not isinstance(content, str):
+            continue
+        clean_name = raw_name.strip().lstrip("/").replace("\\", "/")
+        if ".." in Path(clean_name).parts or any(clean_name.startswith(b) for b in blocked_prefixes):
+            print(f"Melewati path tidak diizinkan: {clean_name}", flush=True)
+            continue
+
+        if engine == "stickman3d":
+            dest = story_dir / Path(clean_name).name
+            dest.write_text(content, encoding="utf-8")
+        else:
+            if "/" in clean_name and clean_name.split("/")[0] in ("src", "public", "proyek", "stories"):
+                dest = (ROOT / clean_name).resolve()
+                if ROOT not in dest.parents:
+                    continue
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                dest.write_text(content, encoding="utf-8")
+                rel = dest.relative_to(ROOT).as_posix()
+                if not rel.startswith(story_dir.relative_to(ROOT).as_posix() + "/"):
+                    sync_rel_paths.append(rel)
+            else:
+                dest = story_dir / clean_name
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                dest.write_text(content, encoding="utf-8")
+    return sorted(set(sync_rel_paths))
+
+
+def snapshot_sync_files(story_dir: Path, sync_rel_paths: list[str]) -> None:
+    if not sync_rel_paths:
+        return
+    sync_root = story_dir / "_sync_files"
+    for rel in sync_rel_paths:
+        src = ROOT / rel
+        if src.exists():
+            dst = sync_root / rel
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(src, dst)
+
+
+def restore_sync_files(story_dir: Path, sync_rel_paths: list[str]) -> None:
+    sync_root = story_dir / "_sync_files"
+    for rel in sync_rel_paths:
+        src = sync_root / rel
+        if src.exists():
+            dst = ROOT / rel
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(src, dst)
+
+
+def fix_story_code(
+    client, types, text_model: str, story_dir: Path, sync_paths: list[str], error_log: str, words_data: dict
+) -> dict[str, str]:
+    current_files: dict[str, str] = {}
+    for ext in ("*.ts", "*.tsx", "*.js", "*.py"):
+        for p in sorted(story_dir.glob(ext)):
+            current_files[p.name] = p.read_text(encoding="utf-8", errors="ignore")
+    for rel in sync_paths:
+        p = ROOT / rel
+        if p.exists():
+            current_files[rel] = p.read_text(encoding="utf-8", errors="ignore")
+
+    prompt = f"""Kode animasi di bawah gagal saat validasi/build/render.
 Perbaiki SEMUA error berikut tanpa merusak struktur cerita dan `words.json`.
 
-Catatan khusus jika ada error `Cannot read properties of undefined (reading 'elements')` di `_Matrix3.copy`:
+Catatan jika ada error Three.js `Cannot read properties of undefined (reading 'elements')` di `_Matrix3.copy`:
 Ada material yang `map`/`normalMap`/`roughnessMap`/`bumpMap`-nya bukan `THREE.Texture` valid. Perbaiki penggunaan teksturnya.
 
 ERROR / LAPORAN:
@@ -661,10 +830,10 @@ WORDS.JSON:
 FILE SAAT INI:
 {json.dumps(current_files, ensure_ascii=False)}
 
-Kembalikan HANYA JSON valid berisi seluruh file `.ts` lengkap yang sudah diperbaiki:
+Kembalikan HANYA JSON valid berisi seluruh file lengkap yang diperbaiki:
 {{
   "files": {{
-    "story.ts": "...kode lengkap..."
+    "nama_file": "...kode lengkap..."
   }}
 }}
 """
@@ -678,80 +847,163 @@ Kembalikan HANYA JSON valid berisi seluruh file `.ts` lengkap yang sudah diperba
     return parsed.get("files") if isinstance(parsed.get("files"), dict) else parsed
 
 
-def export_render_plan(story_dir: Path, scale: float, max_servers: int, check_status: str) -> dict:
-    sys.path.insert(0, str(ROOT / "scripts"))
-    sys.path.insert(0, str(ROOT / "hp"))
-    import hp
-    import render
-    from playwright.sync_api import sync_playwright
+def run_validation(adapter: dict, story_name: str, story_dir: Path, mode_validasi: str, props_path: Path | None) -> tuple[int, str]:
+    engine = adapter["engine"]
+    if engine == "stickman3d":
+        cmd = (
+            [sys.executable, "-u", "scripts/render.py", story_name, "--check"]
+            if mode_validasi == "lengkap"
+            else [sys.executable, "-u", "scripts/render.py", story_name, "--stills", "--quick", "--scale", "0.25"]
+        )
+        res = run_cmd(cmd, check=False)
+        return res.returncode, res.stdout or ""
 
+    if engine == "remotion":
+        logs: list[str] = []
+        if (ROOT / "tsconfig.json").exists():
+            r_ts = run_cmd(["npx", "tsc", "--noEmit"], check=False)
+            logs.append(r_ts.stdout or "")
+            if r_ts.returncode != 0:
+                return r_ts.returncode, "\n".join(logs)
+        if (ROOT / "scripts" / "cek.py").exists():
+            r_cek = run_cmd([sys.executable, "-u", "scripts/cek.py", str(story_dir)], check=False)
+            logs.append(r_cek.stdout or "")
+            if r_cek.returncode != 0:
+                return r_cek.returncode, "\n".join(logs)
+        entry, comp = detect_remotion_meta(adapter)
+        outdir = story_dir / "out"
+        outdir.mkdir(parents=True, exist_ok=True)
+        cmd = ["npx", "remotion", "still", entry, comp, str(outdir / "test_frame.png"), "--frame=0", "--gl=swangle"]
+        if props_path and props_path.exists():
+            cmd.append(f"--props={props_path}")
+        r_still = run_cmd(cmd, check=False)
+        logs.append(r_still.stdout or "")
+        return r_still.returncode, "\n".join(logs)
+
+    val_tpl = adapter.get("validate_cmd")
+    if val_tpl:
+        cmd_str = val_tpl.format(story=story_name, project_dir=story_dir.relative_to(ROOT).as_posix())
+        res = run_cmd(cmd_str, check=False, shell=True)
+        return res.returncode, res.stdout or ""
+    return 0, "Lewati validasi (custom adapter tanpa validate_cmd)."
+
+
+def export_render_plan(
+    adapter: dict, story_dir: Path, scale: float, max_servers: int, check_status: str,
+    orientasi: str, fps_input: int, words_data: dict, sync_paths: list[str], props_path: Path | None
+) -> dict:
+    engine = adapter["engine"]
     outdir = story_dir / "out"
     outdir.mkdir(parents=True, exist_ok=True)
-    W = int(round(1080 * scale / 2)) * 2
-    H = int(round(1920 * scale / 2)) * 2
-    html = render.bundle(story_dir, outdir)
-
-    srv = http.server.ThreadingHTTPServer(
-        ("127.0.0.1", 0),
-        functools.partial(render._Quiet, directory=str(html.parent)),
-    )
-    threading.Thread(target=srv.serve_forever, daemon=True).start()
-
-    words_path = story_dir / "words.json"
-    spoken = json.loads(words_path.read_text(encoding="utf-8")) if words_path.exists() else None
-    flags = ["--ignore-gpu-blocklist", "--enable-gpu-rasterization", "--disable-gpu-vsync"] + hp.opsi_chrome()
-
-    try:
-        with sync_playwright() as pw:
-            chrome_exec = os.environ.get("CHROME") or hp.chrome()
-            browser = pw.chromium.launch(headless=True, args=flags, executable_path=chrome_exec)
-            try:
-                page = browser.new_page(viewport={"width": 400, "height": 700})
-                page.goto(f"{LOCAL_HOST}:{srv.server_address[1]}/{html.name}")
-                opts = {"width": W, "height": H, "ringan": hp.LINUX}
-                if spoken:
-                    opts.update(words=spoken["words"], voiceEnd=spoken["end"])
-                info = page.evaluate(
-                    "async o => { await C.ready; return C.init(o); }",
-                    opts,
-                )
-            finally:
-                browser.close()
-    finally:
-        srv.shutdown()
-
-    total_frames = int(info["frames"])
-    fps = float(info["fps"])
-    duration = total_frames / fps
-
+    W, H = resolve_dimensions(orientasi, scale)
     has_sfx = False
-    if info.get("sounds") or (story_dir / "fx.wav").exists():
-        import sfx
+    extra: dict = {}
 
-        sfx.build(info.get("sounds") or [], duration, outdir / "sfx.wav", story_dir / "fx.wav")
-        has_sfx = (outdir / "sfx.wav").exists()
+    if engine == "stickman3d":
+        sys.path.insert(0, str(ROOT / "scripts"))
+        sys.path.insert(0, str(ROOT / "hp"))
+        import hp
+        import render
+        from playwright.sync_api import sync_playwright
+
+        W, H = int(round(1080 * scale / 2)) * 2, int(round(1920 * scale / 2)) * 2
+        html = render.bundle(story_dir, outdir)
+        srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), functools.partial(render._Quiet, directory=str(html.parent)))
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        flags = ["--ignore-gpu-blocklist", "--enable-gpu-rasterization", "--disable-gpu-vsync"] + hp.opsi_chrome()
+        try:
+            with sync_playwright() as pw:
+                browser = pw.chromium.launch(headless=True, args=flags, executable_path=os.environ.get("CHROME") or hp.chrome())
+                try:
+                    page = browser.new_page(viewport={"width": 400, "height": 700})
+                    page.goto(f"{LOCAL_HOST}:{srv.server_address[1]}/{html.name}")
+                    opts = {"width": W, "height": H, "ringan": hp.LINUX, "words": words_data["words"], "voiceEnd": words_data["end"]}
+                    info = page.evaluate("async o => { await C.ready; return C.init(o); }", opts)
+                finally:
+                    browser.close()
+        finally:
+            srv.shutdown()
+
+        total_frames, fps = int(info["frames"]), float(info["fps"])
+        duration = total_frames / fps
+        if info.get("sounds") or (story_dir / "fx.wav").exists():
+            import sfx
+
+            sfx.build(info.get("sounds") or [], duration, outdir / "sfx.wav", story_dir / "fx.wav")
+            has_sfx = (outdir / "sfx.wav").exists()
+    else:
+        fps = float(adapter.get("fps") or fps_input or 30)
+        voice_wav = story_dir / "voice.wav"
+        dur_base = audio_duration(voice_wav) if voice_wav.exists() else float(words_data.get("end") or 30.0)
+        duration = max(dur_base + 0.5, float(words_data.get("end") or 0.0) + 0.5)
+        total_frames = max(1, int(round(duration * fps)))
+        has_sfx = (outdir / "sfx.wav").exists() or (story_dir / "fx.wav").exists()
+        if engine == "remotion":
+            entry, comp = detect_remotion_meta(adapter)
+            extra = {"entry": entry, "composition": comp, "props_file": props_path.name if props_path else ""}
 
     num_servers = max(1, min(max_servers, 20, total_frames))
-    chunks = []
-    for idx in range(num_servers):
-        start = (idx * total_frames) // num_servers
-        end = ((idx + 1) * total_frames) // num_servers - 1
-        if start <= end:
-            chunks.append({"id": f"{idx:02d}", "start": start, "end": end})
-
+    chunks = [
+        {"id": f"{idx:02d}", "start": (idx * total_frames) // num_servers, "end": ((idx + 1) * total_frames) // num_servers - 1}
+        for idx in range(num_servers)
+        if (idx * total_frames) // num_servers <= ((idx + 1) * total_frames) // num_servers - 1
+    ]
     plan = {
+        "engine": engine,
         "story": story_dir.name,
+        "project_dir": story_dir.relative_to(ROOT).as_posix(),
         "total_frames": total_frames,
         "fps": fps,
         "duration": round(duration, 4),
+        "width": W,
+        "height": H,
         "scale": scale,
         "has_sfx": has_sfx,
         "check_status": check_status,
+        "sync_files": sync_paths,
+        "custom_render_cmd": adapter.get("render_chunk_cmd", ""),
         "chunks": chunks,
+        **extra,
     }
     (outdir / "render_plan.json").write_text(json.dumps(plan, indent=2), encoding="utf-8")
-    print(f"Rencana paralel siap: {total_frames} frame ({duration:.2f}s @ {fps} fps) -> {len(chunks)} server.", flush=True)
+    print(f"Rencana paralel [{engine}]: {total_frames} frame ({duration:.2f}s @ {fps} fps) -> {len(chunks)} server.", flush=True)
     return plan
+
+
+def build_universal_audio_args(voice: str | None, music: str | None, effects: str | None, duration: float) -> list[str]:
+    inputs: list[str] = []
+    filters: list[str] = []
+    labels: list[str] = []
+    idx = 1
+    if voice:
+        inputs += ["-i", voice]
+        filters.append(f"[{idx}:a]apad,atrim=0:{duration:.3f},asetpts=PTS-STARTPTS[av]")
+        labels.append("[av]")
+        idx += 1
+    if music:
+        inputs += ["-stream_loop", "-1", "-i", music]
+        filters.append(f"[{idx}:a]volume=-14dB,atrim=0:{duration:.3f},asetpts=PTS-STARTPTS[am]")
+        labels.append("[am]")
+        idx += 1
+    if effects:
+        inputs += ["-i", effects]
+        filters.append(f"[{idx}:a]apad,atrim=0:{duration:.3f},asetpts=PTS-STARTPTS[ax]")
+        labels.append("[ax]")
+        idx += 1
+    if not labels:
+        return ["-map", "0:v:0", "-an"]
+    if len(labels) == 1:
+        return [
+            *inputs, "-filter_complex", ";".join(filters),
+            "-map", "0:v:0", "-map", labels[0],
+            "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-ac", "2", "-t", f"{duration:.3f}",
+        ]
+    filters.append(f"{''.join(labels)}amix=inputs={len(labels)}:duration=first:dropout_transition=0:normalize=0[aout]")
+    return [
+        *inputs, "-filter_complex", ";".join(filters),
+        "-map", "0:v:0", "-map", "[aout]",
+        "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-ac", "2", "-t", f"{duration:.3f}",
+    ]
 
 
 def run_prepare() -> None:
@@ -762,16 +1014,24 @@ def run_prepare() -> None:
     if not api_key:
         sys.exit("GAGAL: Secret GEMINI_API_KEY belum dipasang di Secrets.")
 
+    adapter = detect_adapter()
+    engine = adapter["engine"]
+    projects_base = adapter.get("projects_dir", "stories")
+    set_github_output("engine_type", engine)
+
     el_api_key = env("ELEVENLABS_API_KEY")
     mesin_tts = env("MESIN_TTS", "elevenlabs_fallback_gemini").lower()
     el_voice = env("ELEVENLABS_VOICE", "JBFqnCBsd6RMkjVDRZzb")
     el_model = env("ELEVENLABS_MODEL", "eleven_multilingual_v2")
     mode_validasi = env("MODE_VALIDASI", "cepat").lower()
-
     mode = env("MODE_KERJA", "full_otomatis")
     raw_nama = env("NAMA_CERITA")
     ide_cerita = env("IDE_CERITA")
     naskah_input = read_text_or_file(env("NASKAH"))
+    raw_durasi = env("DURASI_DETIK")
+    orientasi = env("ORIENTASI", "otomatis_skill")
+    gaya_visual = env("GAYA_VISUAL")
+    fps_input = int(env("FPS", "30") or "30")
     suara_tts = env("SUARA_TTS", "Charon")
     path_file_dub = env("PATH_FILE_DUB")
     catatan_visual = env("CATATAN_VISUAL")
@@ -784,49 +1044,49 @@ def run_prepare() -> None:
     client = genai.Client(api_key=api_key)
     style_hint = "Warm, clear, expressive Indonesian storytelling"
     naskah_tts, naskah_bersih, timestamp_srt, ai_slug = "", "", "", ""
+    target_dur: int | None = None
 
     if mode == "tahap2_render_dub":
         dub_src = ROOT / path_file_dub
         if not path_file_dub or not dub_src.exists():
             sys.exit(f"GAGAL: File dub tidak ditemukan di repo: {path_file_dub}")
         story_name = auto_story_slug(raw_nama, "", naskah_input or dub_src.stem)
-        story_dir = ROOT / "stories" / story_name
+        story_dir = ROOT / projects_base / story_name
         story_dir.mkdir(parents=True, exist_ok=True)
         set_github_output("story_slug", story_name)
-
-        run_cmd([
-            "ffmpeg", "-y", "-v", "error", "-i", str(dub_src),
-            "-ar", "48000", "-ac", "2", "-c:a", "pcm_s16le", str(story_dir / "voice.wav"),
-        ])
-        naskah_bersih = strip_tts_tags(naskah_input) if naskah_input else ""
-        words_data = align_words_with_audio(story_dir / "voice.wav", naskah_bersih)
+        set_github_output("project_dir", story_dir.relative_to(ROOT).as_posix())
+        run_cmd(["ffmpeg", "-y", "-v", "error", "-i", str(dub_src), "-ar", "48000", "-ac", "2", "-c:a", "pcm_s16le", str(story_dir / "voice.wav")])
+        words_data = align_words_with_audio(story_dir / "voice.wav", strip_tts_tags(naskah_input) if naskah_input else "")
         naskah_bersih = words_data["script"]
         naskah_tts = naskah_input or naskah_bersih
     else:
         if naskah_input:
+            if raw_durasi:
+                print("Info: Kamu mengisi naskah sendiri, kolom durasi diabaikan agar mengikuti panjang naskah.", flush=True)
             naskah_tts = naskah_input
             naskah_bersih = strip_tts_tags(naskah_input)
             if mode == "tahap1_buat_naskah" or not raw_nama:
                 auto_ts = generate_auto_timestamp_for_script(client, types, text_model, naskah_bersih)
-                ai_slug = auto_ts.get("slug_cerita", "")
-                timestamp_srt = auto_ts.get("timestamp_srt", "")
+                ai_slug, timestamp_srt = auto_ts.get("slug_cerita", ""), auto_ts.get("timestamp_srt", "")
             else:
                 timestamp_srt = words_json_to_srt(estimate_words_json(naskah_bersih))
         elif ide_cerita:
-            gen = generate_script_and_timestamp(client, types, text_model, ide_cerita, catatan_visual)
-            ai_slug = gen.get("slug_cerita", "")
-            naskah_tts = gen["naskah_tts"]
-            naskah_bersih = gen["naskah_bersih"]
-            timestamp_srt = gen["timestamp_srt"]
+            target_dur = parse_duration_seconds(raw_durasi)
+            if not target_dur:
+                sys.exit("GAGAL: Karena memakai ide_cerita tanpa naskah sendiri, kolom durasi WAJIB diisi (cth: 30, 60, atau 120).")
+            print(f"Target durasi ide cerita: {target_dur} detik", flush=True)
+            gen = generate_script_and_timestamp(client, types, text_model, ide_cerita, catatan_visual, target_dur, orientasi, gaya_visual)
+            ai_slug, naskah_tts, naskah_bersih, timestamp_srt = gen.get("slug_cerita", ""), gen["naskah_tts"], gen["naskah_bersih"], gen["timestamp_srt"]
             style_hint = gen.get("arahan_gaya_tts") or style_hint
         else:
-            sys.exit("GAGAL: Isi minimal ide_cerita atau naskah.")
+            sys.exit("GAGAL: Isi minimal ide_cerita (+ kolom durasi) atau naskah.")
 
         story_name = auto_story_slug(raw_nama, ai_slug, ide_cerita or naskah_bersih)
-        story_dir = ROOT / "stories" / story_name
+        story_dir = ROOT / projects_base / story_name
         story_dir.mkdir(parents=True, exist_ok=True)
         set_github_output("story_slug", story_name)
-        print(f"Nama proyek aktif: {story_name}", flush=True)
+        set_github_output("project_dir", story_dir.relative_to(ROOT).as_posix())
+        print(f"Nama proyek aktif: {story_name} ({story_dir.relative_to(ROOT).as_posix()})", flush=True)
 
         (story_dir / "naskah_tts.txt").write_text(naskah_tts + "\n", encoding="utf-8")
         (story_dir / "script.txt").write_text(naskah_bersih + "\n", encoding="utf-8")
@@ -835,14 +1095,12 @@ def run_prepare() -> None:
         if mode == "tahap1_buat_naskah":
             set_github_output("should_render", "false")
             set_github_output("matrix", json.dumps({"include": []}))
+            dur_info = f" (Target: {target_dur} detik)" if target_dur else " (Mengikuti panjang naskah)"
             write_summary([
-                f"## Tahap 1 Selesai: `{story_name}`",
-                "### Naskah Bertag (Google AI Studio TTS / ElevenLabs v3)",
-                "```text", naskah_tts, "```",
-                "### Timestamp Otomatis AI (SRT)",
-                "```srt", timestamp_srt.strip(), "```",
-                "### Naskah Bersih (Subtitle)",
-                "```text", naskah_bersih, "```",
+                f"## Tahap 1 Selesai: `{story_name}`{dur_info}",
+                "### Naskah Bertag (TTS)", "```text", naskah_tts, "```",
+                "### Timestamp Otomatis AI (SRT)", "```srt", timestamp_srt.strip(), "```",
+                "### Naskah Bersih", "```text", naskah_bersih, "```",
             ])
             return
 
@@ -856,9 +1114,7 @@ def run_prepare() -> None:
 
         if use_el:
             try:
-                words_data = generate_tts_elevenlabs(
-                    el_api_key, el_voice, el_model, naskah_tts, naskah_bersih, story_dir / "voice.wav"
-                )
+                words_data = generate_tts_elevenlabs(el_api_key, el_voice, el_model, naskah_tts, naskah_bersih, story_dir / "voice.wav")
             except Exception as exc:
                 if mesin_tts == "elevenlabs_fallback_gemini":
                     print(f"ElevenLabs gagal ({exc}). Beralih otomatis ke Gemini TTS...", flush=True)
@@ -876,35 +1132,41 @@ def run_prepare() -> None:
     (story_dir / "words.json").write_text(json.dumps(words_data, ensure_ascii=False, indent=1), encoding="utf-8")
     (story_dir / "timestamp_final.srt").write_text(words_json_to_srt(words_data), encoding="utf-8")
 
-    skill_ctx = build_skill_context()
-    gen_files = generate_story_code(client, types, text_model, story_name, words_data, catatan_visual, skill_ctx)
-    for fname, content in gen_files.items():
-        (story_dir / Path(fname).name).write_text(content, encoding="utf-8")
+    # Props untuk adapter Remotion/Custom
+    props_path: Path | None = None
+    if engine in ("remotion", "custom"):
+        W, H = resolve_dimensions(orientasi, scale)
+        props_path = story_dir / "render_props.json"
+        props_path.write_text(json.dumps({
+            "story": story_name, "fps": fps_input, "width": W, "height": H,
+            "orientasi": orientasi, "gaya": gaya_visual, "words": words_data["words"],
+            "voiceEnd": words_data["end"], "script": words_data["script"],
+        }, ensure_ascii=False, indent=1), encoding="utf-8")
+
+    skill_ctx = build_skill_context(adapter)
+    gen_files = generate_story_code(
+        client, types, text_model, adapter, story_name, story_dir,
+        words_data, catatan_visual, orientasi, gaya_visual, fps_input, skill_ctx
+    )
+    sync_paths = write_generated_files(gen_files, story_dir, adapter)
 
     check_status, last_check_log = "BELUM DICEK", ""
-    val_cmd = (
-        [sys.executable, "-u", "scripts/render.py", story_name, "--check"]
-        if mode_validasi == "lengkap"
-        else [sys.executable, "-u", "scripts/render.py", story_name, "--stills", "--quick", "--scale", "0.25"]
-    )
     for attempt in range(max_revisi + 1):
-        print(f"=== Validasi [{mode_validasi}] (Percobaan {attempt + 1}/{max_revisi + 1}) ===", flush=True)
-        chk = run_cmd(val_cmd, check=False)
-        last_check_log = chk.stdout or ""
-        if chk.returncode == 0:
+        print(f"=== Validasi [{engine}/{mode_validasi}] (Percobaan {attempt + 1}/{max_revisi + 1}) ===", flush=True)
+        rc, last_check_log = run_validation(adapter, story_name, story_dir, mode_validasi, props_path)
+        if rc == 0:
             check_status = f"PASS ({mode_validasi})"
             break
-        check_status = f"WARN (code {chk.returncode})"
+        check_status = f"WARN (code {rc})"
         if attempt < max_revisi:
-            patched = fix_story_code(client, types, text_model, story_dir, last_check_log, words_data)
-            for fname, content in patched.items():
-                (story_dir / Path(fname).name).write_text(content, encoding="utf-8")
-        elif chk.returncode != 2:
-            raise RuntimeError("Build/render cerita gagal setelah perbaikan otomatis:\n" + last_check_log[-4000:])
+            patched = fix_story_code(client, types, text_model, story_dir, sync_paths, last_check_log, words_data)
+            sync_paths = sorted(set(sync_paths + write_generated_files(patched, story_dir, adapter)))
+        elif rc != 2:
+            raise RuntimeError("Validasi/build gagal setelah perbaikan otomatis:\n" + last_check_log[-4000:])
 
+    # Audio pendukung opsional (suara.py / bangku.py / music.py / house.flac)
     if (story_dir / "suara.py").exists() and (ROOT / "scripts" / "bangku.py").exists():
         run_cmd([sys.executable, "-u", "scripts/bangku.py", str(story_dir)], check=False)
-
     music_wav = story_dir / "music.wav"
     if not music_wav.exists():
         if (ROOT / "scripts" / "music.py").exists():
@@ -915,18 +1177,63 @@ def run_prepare() -> None:
                 "-af", "volume=-14dB", "-ar", "48000", "-ac", "2", "-c:a", "pcm_s16le", str(music_wav),
             ], check=False)
 
-    plan = export_render_plan(story_dir, scale, jumlah_server, check_status)
+    snapshot_sync_files(story_dir, sync_paths)
+    plan = export_render_plan(adapter, story_dir, scale, jumlah_server, check_status, orientasi, fps_input, words_data, sync_paths, props_path)
     set_github_output("should_render", "true")
     set_github_output("matrix", json.dumps({"include": plan["chunks"]}))
 
 
-def run_merge() -> None:
-    sys.path.insert(0, str(ROOT / "scripts"))
-    sys.path.insert(0, str(ROOT / "hp"))
-    import render
-
+def run_render_chunk(chunk_id: str, start: int, end: int) -> None:
+    pdir_env = env("PROJECT_DIR")
     story_name = slugify(env("STORY_SLUG", env("NAMA_CERITA")))
-    story_dir = ROOT / "stories" / story_name
+    story_dir = (ROOT / pdir_env) if pdir_env else (ROOT / "stories" / story_name)
+    outdir = story_dir / "out"
+    outdir.mkdir(parents=True, exist_ok=True)
+    plan = json.loads((outdir / "render_plan.json").read_text(encoding="utf-8"))
+    engine = env("ENGINE_TYPE") or plan.get("engine", "stickman3d")
+    scale = float(env("SKALA_RENDER") or plan.get("scale", 0.67))
+    out_part = outdir / f"part_{chunk_id}.mp4"
+
+    restore_sync_files(story_dir, plan.get("sync_files") or [])
+
+    if engine == "stickman3d":
+        (story_dir / "voice.wav").unlink(missing_ok=True)
+        run_cmd([
+            sys.executable, "-u", "scripts/render.py", story_dir.name,
+            "--video", out_part.name, "--frames", f"{start}-{end}",
+            "--scale", str(scale), "--no-music", "--no-sfx",
+        ])
+    elif engine == "remotion":
+        entry = plan.get("entry") or "src/index.ts"
+        comp = plan.get("composition") or "Cerita"
+        cmd = [
+            "npx", "remotion", "render", entry, comp, str(out_part),
+            f"--frames={start}-{end}", "--gl=swangle", "--muted", "--codec=h264",
+        ]
+        props_file = plan.get("props_file")
+        if props_file and (story_dir / props_file).exists():
+            cmd.append(f"--props={story_dir / props_file}")
+        run_cmd(cmd)
+    else:
+        tpl = plan.get("custom_render_cmd")
+        if not tpl:
+            sys.exit("GAGAL: Adapter custom membutuhkan `render_chunk_cmd` di studio.json.")
+        cmd_str = tpl.format(
+            story=story_dir.name, project_dir=story_dir.relative_to(ROOT).as_posix(),
+            out_mp4=str(out_part), start=start, end=end, scale=scale,
+            fps=plan.get("fps", 30), width=plan.get("width", 1080), height=plan.get("height", 1920),
+        )
+        run_cmd(cmd_str, shell=True)
+
+    if not out_part.exists():
+        sys.exit(f"GAGAL: Output chunk tidak ditemukan: {out_part}")
+    print(f"Chunk {chunk_id} selesai: {out_part}", flush=True)
+
+
+def run_merge() -> None:
+    pdir_env = env("PROJECT_DIR")
+    story_name = slugify(env("STORY_SLUG", env("NAMA_CERITA")))
+    story_dir = (ROOT / pdir_env) if pdir_env else (ROOT / "stories" / story_name)
     outdir = story_dir / "out"
     parts_dir = Path(env("PARTS_DIR", str(outdir / "parts")))
 
@@ -934,6 +1241,7 @@ def run_merge() -> None:
     if not plan_path.exists():
         sys.exit(f"GAGAL: {plan_path} tidak ditemukan.")
     plan = json.loads(plan_path.read_text(encoding="utf-8"))
+    engine = env("ENGINE_TYPE") or plan.get("engine", "stickman3d")
 
     part_files: list[Path] = []
     for chunk in plan["chunks"]:
@@ -948,63 +1256,71 @@ def run_merge() -> None:
 
     voice = str(story_dir / "voice.wav") if (story_dir / "voice.wav").exists() else None
     music = str(story_dir / "music.wav") if (story_dir / "music.wav").exists() else None
-    effects = str(outdir / "sfx.wav") if (outdir / "sfx.wav").exists() else None
+    effects = str(outdir / "sfx.wav") if (outdir / "sfx.wav").exists() else (str(story_dir / "fx.wav") if (story_dir / "fx.wav").exists() else None)
     duration = float(plan["duration"])
-
     out_mp4 = outdir / "out.mp4"
-    sa = render.sound_args(voice, music, 0.0, duration, duration, effects)
 
-    cmd_copy = [
-        "ffmpeg", "-y", "-v", "error", "-f", "concat", "-safe", "0", "-i", str(concat_list),
-        *sa, "-c:v", "copy", "-movflags", "+faststart", str(out_mp4),
-    ]
-    res = run_cmd(cmd_copy, check=False)
-    if res.returncode != 0:
+    sa: list[str]
+    if engine == "stickman3d":
+        try:
+            sys.path.insert(0, str(ROOT / "scripts"))
+            sys.path.insert(0, str(ROOT / "hp"))
+            import render
+
+            sa = render.sound_args(voice, music, 0.0, duration, duration, effects)
+        except Exception:
+            sa = build_universal_audio_args(voice, music, effects, duration)
+    else:
+        sa = build_universal_audio_args(voice, music, effects, duration)
+
+    cmd_copy = ["ffmpeg", "-y", "-v", "error", "-f", "concat", "-safe", "0", "-i", str(concat_list), *sa, "-c:v", "copy", "-movflags", "+faststart", str(out_mp4)]
+    if run_cmd(cmd_copy, check=False).returncode != 0:
         print("Concat -c:v copy gagal, beralih ke re-encode mulus...", flush=True)
         cmd_re = [
             "ffmpeg", "-y", "-v", "error", "-f", "concat", "-safe", "0", "-i", str(concat_list),
-            *sa, "-c:v", "libx264", "-pix_fmt", "yuv420p", "-crf", "17", "-preset", "medium",
-            "-movflags", "+faststart", str(out_mp4),
+            *sa, "-c:v", "libx264", "-pix_fmt", "yuv420p", "-crf", "17", "-preset", "medium", "-movflags", "+faststart", str(out_mp4),
         ]
         run_cmd(cmd_re, check=True)
 
     per = 2
     tiles = int(duration * per) + 1
-    sheet = outdir / "video_sheet.jpg"
+    tw, th = (384, 216) if plan.get("width", 1080) > plan.get("height", 1920) else (216, 384)
     run_cmd([
         "ffmpeg", "-y", "-v", "error", "-i", str(out_mp4),
-        "-vf", f"fps={per},scale=216:384,tile=10x{(tiles + 9) // 10}:padding=4:color=white",
-        "-frames:v", "1", "-q:v", "3", str(sheet),
+        "-vf", f"fps={per},scale={tw}:{th},tile=10x{(tiles + 9) // 10}:padding=4:color=white",
+        "-frames:v", "1", "-q:v", "3", str(outdir / "video_sheet.jpg"),
     ], check=False)
 
     naskah_tts = (story_dir / "naskah_tts.txt").read_text(encoding="utf-8").strip() if (story_dir / "naskah_tts.txt").exists() else ""
     final_srt = (story_dir / "timestamp_final.srt").read_text(encoding="utf-8").strip() if (story_dir / "timestamp_final.srt").exists() else ""
-    words_src = ""
-    if (story_dir / "words.json").exists():
-        words_src = json.loads((story_dir / "words.json").read_text(encoding="utf-8")).get("dari", "-")
+    words_src = json.loads((story_dir / "words.json").read_text(encoding="utf-8")).get("dari", "-") if (story_dir / "words.json").exists() else "-"
 
     write_summary([
         f"## Render Paralel Selesai: `{story_name}`",
+        f"- **Adapter Skill:** `{engine}`",
         f"- **Server Paralel:** {len(part_files)} runner",
         f"- **Total Frame:** {plan['total_frames']} frame ({duration:.2f} detik @ {plan['fps']} fps)",
         f"- **Sinkronisasi Suara:** `{words_src}`",
         f"- **Validasi:** {plan.get('check_status', '-')}",
-        f"- **Video Final:** `out.mp4` siap diunduh di bagian **Artifacts** di bawah",
+        f"- **Video Final:** `{story_name}.mp4` langsung tersedia di **GitHub Releases** (tanpa ZIP)",
         "",
-        "### Naskah Bertag (TTS)",
-        "```text", naskah_tts, "```",
-        "### Timestamp Final (Sinkron dengan Dubbing)",
-        "```srt", final_srt, "```",
+        "### Naskah Bertag (TTS)", "```text", naskah_tts, "```",
+        "### Timestamp Final (Sinkron dengan Dubbing)", "```srt", final_srt, "```",
     ])
     print(f"MERGE SELESAI: {out_mp4}", flush=True)
 
 
 def main() -> None:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--stage", choices=["prepare", "merge"], required=True)
+    ap.add_argument("--stage", choices=["prepare", "render-chunk", "merge"], required=True)
+    ap.add_argument("--chunk-id", default="00")
+    ap.add_argument("--start", type=int, default=0)
+    ap.add_argument("--end", type=int, default=0)
     args = ap.parse_args()
     if args.stage == "prepare":
         run_prepare()
+    elif args.stage == "render-chunk":
+        run_render_chunk(args.chunk_id, args.start, args.end)
     else:
         run_merge()
 
