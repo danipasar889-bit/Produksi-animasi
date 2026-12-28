@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import base64
 import difflib
 import functools
 import http.server
@@ -18,6 +19,7 @@ import wave
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
+ACTIVE_MODELS: dict[str, str] = {}
 
 
 def env(name: str, default: str = "") -> str:
@@ -96,8 +98,12 @@ def list_api_models(client) -> list[str]:
 
 
 def generate_with_fallback(client, preferred_model: str, contents, config, kind: str = "text"):
-    """Mencoba model pilihan dengan auto-retry (503/429) dan auto-pindah model jika padat atau 404."""
-    candidates = [preferred_model]
+    """Memanggil model pilihan, cache model yang berhasil, skip cepat jika 429/404, retry singkat jika 503."""
+    first_model = ACTIVE_MODELS.get(kind) or preferred_model
+    candidates = [first_model]
+    if preferred_model not in candidates:
+        candidates.append(preferred_model)
+
     fetched_fallbacks = False
     last_err = None
     idx = 0
@@ -105,30 +111,36 @@ def generate_with_fallback(client, preferred_model: str, contents, config, kind:
     while idx < len(candidates):
         model_name = candidates[idx]
         idx += 1
-        max_tries = 3
+        max_tries = 2
 
         for attempt in range(1, max_tries + 1):
             try:
                 if idx > 1 or attempt > 1:
                     print(f"Memanggil model {kind}: {model_name} (percobaan {attempt}/{max_tries})...", flush=True)
-                return client.models.generate_content(model=model_name, contents=contents, config=config)
+                resp = client.models.generate_content(model=model_name, contents=contents, config=config)
+                ACTIVE_MODELS[kind] = model_name
+                return resp
             except Exception as exc:
                 last_err = exc
                 msg = str(exc)
                 is_not_found = "404" in msg or "NOT_FOUND" in msg
-                is_busy = any(k in msg for k in ("503", "UNAVAILABLE", "429", "RESOURCE_EXHAUSTED", "500", "INTERNAL", "high demand"))
+                is_quota_429 = "429" in msg or "RESOURCE_EXHAUSTED" in msg
+                is_busy_503 = any(k in msg for k in ("503", "UNAVAILABLE", "500", "INTERNAL", "high demand"))
 
                 if is_not_found:
                     print(f"Model {model_name} tidak ditemukan (404), cari pengganti...", flush=True)
                     break
 
-                if is_busy:
+                if is_quota_429:
+                    print(f"Model {model_name} kena limit kuota (429), langsung pindah ke model berikutnya...", flush=True)
+                    break
+
+                if is_busy_503:
                     if attempt < max_tries:
-                        wait_s = 12 * attempt
-                        print(f"Model {model_name} sedang sibuk/limit ({msg[:120]}). Tunggu {wait_s} detik...", flush=True)
-                        time.sleep(wait_s)
+                        print(f"Model {model_name} sedang sibuk (503). Tunggu 8 detik...", flush=True)
+                        time.sleep(8)
                         continue
-                    print(f"Model {model_name} masih sibuk setelah {max_tries}x coba, pindah ke model cadangan...", flush=True)
+                    print(f"Model {model_name} masih sibuk, pindah ke model cadangan...", flush=True)
                     break
 
                 raise
@@ -140,13 +152,18 @@ def generate_with_fallback(client, preferred_model: str, contents, config, kind:
                 found = [m for m in avail if "tts" in m.lower()]
                 found.sort(key=lambda x: ("flash" not in x.lower(), x))
             else:
-                skip = ("tts", "embed", "imagen", "veo", "aqa", "robotics", "computer-use", "live", "native-audio", "image")
+                skip = (
+                    "tts", "embed", "imagen", "veo", "aqa", "robotics",
+                    "computer-use", "live", "native-audio", "image", "banana", "omni",
+                )
                 found = [m for m in avail if m.startswith("gemini-") and not any(k in m.lower() for k in skip)]
-                found.sort(reverse=True)
+                # Prioritaskan model yang stabil/ringan lebih dulu
+                priority = ["gemini-helium", "gemini-4-neon", "gemini-4-hydrogen", "gemini-3.8-flash"]
+                found.sort(key=lambda x: (priority.index(x) if x in priority else 99, x))
             for f in found:
                 if f not in candidates:
                     candidates.append(f)
-            print(f"Daftar antrean model {kind}: {', '.join(candidates[:8])}", flush=True)
+            print(f"Daftar antrean model {kind}: {', '.join(candidates[:10])}", flush=True)
 
     raise last_err
 
@@ -310,27 +327,54 @@ Kembalikan HANYA JSON valid:
     return data
 
 
-def generate_tts_gemini(client, types, tts_model: str, naskah_tts: str, voice_name: str, style_hint: str, out_wav: Path) -> None:
+def generate_tts_gemini(api_key: str, genai, types, tts_model: str, naskah_tts: str, voice_name: str, style_hint: str, out_wav: Path) -> None:
     tts_prompt = (
         f"{style_hint}\n"
         "Ikuti semua petunjuk ekspresi dan jeda di dalam tanda kurung siku [...] tanpa melafalkan isi kurung sikunya.\n\n"
         f"{naskah_tts}"
     )
-    print(f"Memanggil Gemini TTS API ({tts_model}, suara: {voice_name})...", flush=True)
-    resp = generate_with_fallback(
-        client,
-        tts_model,
-        tts_prompt,
-        types.GenerateContentConfig(
-            response_modalities=["AUDIO"],
-            speech_config=types.SpeechConfig(
-                voice_config=types.VoiceConfig(
-                    prebuilt_voice_config=types.PrebuiltVoiceConfig(voice_name=voice_name)
+
+    attempts = [
+        ("v1beta", True),
+        ("v1alpha", True),
+        ("v1beta", False),
+    ]
+    resp = None
+    last_err = None
+
+    for api_ver, use_speech_cfg in attempts:
+        try:
+            print(f"Memanggil Gemini TTS API ({tts_model}, endpoint={api_ver}, speech_config={use_speech_cfg}, suara={voice_name})...", flush=True)
+            tts_client = genai.Client(api_key=api_key, http_options={"api_version": api_ver})
+            if use_speech_cfg:
+                cfg = types.GenerateContentConfig(
+                    response_modalities=["AUDIO"],
+                    speech_config=types.SpeechConfig(
+                        voice_config=types.VoiceConfig(
+                            prebuilt_voice_config=types.PrebuiltVoiceConfig(voice_name=voice_name)
+                        )
+                    ),
                 )
-            ),
-        ),
-        kind="tts",
-    )
+            else:
+                cfg = types.GenerateContentConfig(response_modalities=["AUDIO"])
+
+            resp = generate_with_fallback(tts_client, tts_model, tts_prompt, cfg, kind="tts")
+            break
+        except Exception as exc:
+            last_err = exc
+            print(f"Endpoint {api_ver} (speech_config={use_speech_cfg}) gagal: {str(exc)[:220]}", flush=True)
+            continue
+
+    if resp is None:
+        # Cetak daftar model audio/tts yang tersedia di v1beta untuk diagnosis
+        try:
+            c_beta = genai.Client(api_key=api_key, http_options={"api_version": "v1beta"})
+            avail = list_api_models(c_beta)
+            audio_models = [m for m in avail if any(k in m.lower() for k in ("tts", "audio", "speech"))]
+            print("Model audio/TTS yang terdeteksi di v1beta:", ", ".join(audio_models) or "(tidak ada)", flush=True)
+        except Exception:
+            pass
+        raise last_err
 
     audio_bytes, mime_type = None, ""
     for cand in resp.candidates or []:
@@ -344,6 +388,9 @@ def generate_tts_gemini(client, types, tts_model: str, naskah_tts: str, voice_na
 
     if not audio_bytes:
         raise RuntimeError("Gemini TTS API tidak mengembalikan data audio.")
+
+    if isinstance(audio_bytes, str):
+        audio_bytes = base64.b64decode(audio_bytes)
 
     raw_tmp = out_wav.parent / "_tts_raw.wav"
     if audio_bytes[:4] == b"RIFF" or "wav" in mime_type.lower():
@@ -508,7 +555,7 @@ Kembalikan HANYA JSON valid:
   }}
 }}
 """
-    print(f"Membuat kode adegan 3D dengan {text_model}...", flush=True)
+    print(f"Membuat kode adegan 3D dengan {ACTIVE_MODELS.get('text') or text_model}...", flush=True)
     resp = generate_with_fallback(
         client,
         text_model,
@@ -544,7 +591,7 @@ Kembalikan HANYA JSON valid berisi seluruh file `.ts` yang sudah diperbaiki (len
   }}
 }}
 """
-    print(f"Mengirim laporan error ke {text_model} untuk perbaikan otomatis...", flush=True)
+    print(f"Mengirim laporan error ke {ACTIVE_MODELS.get('text') or text_model} untuk perbaikan otomatis...", flush=True)
     resp = generate_with_fallback(
         client,
         text_model,
@@ -647,7 +694,7 @@ def run_prepare() -> None:
     suara_tts = env("SUARA_TTS", "Charon")
     path_file_dub = env("PATH_FILE_DUB")
     catatan_visual = env("CATATAN_VISUAL")
-    text_model = env("MODEL_TEKS", "gemini-3.8-flash")
+    text_model = env("MODEL_TEKS", "gemini-helium")
     tts_model = env("MODEL_TTS", "gemini-2.5-flash-preview-tts")
     scale = float(env("SKALA_RENDER", "0.67"))
     max_revisi = int(env("MAX_REVISI", "2"))
@@ -716,7 +763,7 @@ def run_prepare() -> None:
             ])
             return
 
-        generate_tts_gemini(client, types, tts_model, naskah_tts, suara_tts, style_hint, story_dir / "voice.wav")
+        generate_tts_gemini(api_key, genai, types, tts_model, naskah_tts, suara_tts, style_hint, story_dir / "voice.wav")
         words_data = align_words_with_audio(story_dir / "voice.wav", naskah_bersih, fallback_ts=timestamp_srt)
 
     (story_dir / "naskah_tts.txt").write_text(naskah_tts + "\n", encoding="utf-8")
