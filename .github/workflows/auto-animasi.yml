@@ -87,9 +87,6 @@ permissions:
   actions: write
 
 jobs:
-  # ==========================================================
-  # TAHAP 1: AI Naskah, Gemini TTS, Kode 3D, Audio & Bagi Frame
-  # ==========================================================
   prepare:
     runs-on: ubuntu-latest
     timeout-minutes: 25
@@ -101,6 +98,15 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+
+      - name: Ekstrak stickman-3d-hp.zip otomatis
+        run: |
+          if [ -f "stickman-3d-hp.zip" ]; then
+            unzip -q -o stickman-3d-hp.zip
+            cp -a stickman-3d/. .
+            rm -rf stickman-3d
+          fi
+          ls -la package.json SKILL.md scripts/render.py scripts/auto_studio.py
 
       - name: Setup Node.js 20
         uses: actions/setup-node@v4
@@ -176,9 +182,6 @@ jobs:
             !stories/${{ steps.prep.outputs.story_slug }}/out/.build/**
           retention-days: 1
 
-  # ==========================================================
-  # TAHAP 2: Render Video Paralel (hingga 20 Server Serentak)
-  # ==========================================================
   render-chunks:
     needs: prepare
     if: needs.prepare.outputs.should_render == 'true'
@@ -192,6 +195,14 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+
+      - name: Ekstrak stickman-3d-hp.zip otomatis
+        run: |
+          if [ -f "stickman-3d-hp.zip" ]; then
+            unzip -q -o stickman-3d-hp.zip
+            cp -a stickman-3d/. .
+            rm -rf stickman-3d
+          fi
 
       - name: Download Bundle Cerita
         uses: actions/download-artifact@v4
@@ -211,7 +222,7 @@ jobs:
           python-version: "3.11"
           cache: "pip"
 
-      - name: Install FFmpeg, Node & Playwright (ringan tanpa Whisper/GenAI)
+      - name: Install FFmpeg, Node & Playwright
         run: |
           sudo apt-get update
           sudo apt-get install -y ffmpeg
@@ -241,9 +252,6 @@ jobs:
           path: stories/${{ needs.prepare.outputs.story_slug }}/out/part_${{ matrix.id }}.mp4
           retention-days: 1
 
-  # ==========================================================
-  # TAHAP 3: Gabung 20 Video + Mix Audio Utuh + Bersih-bersih
-  # ==========================================================
   merge:
     needs: [prepare, render-chunks]
     if: needs.prepare.outputs.should_render == 'true'
@@ -253,6 +261,14 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+
+      - name: Ekstrak stickman-3d-hp.zip otomatis
+        run: |
+          if [ -f "stickman-3d-hp.zip" ]; then
+            unzip -q -o stickman-3d-hp.zip
+            cp -a stickman-3d/. .
+            rm -rf stickman-3d
+          fi
 
       - name: Setup Python 3.11 & FFmpeg
         uses: actions/setup-python@v5
