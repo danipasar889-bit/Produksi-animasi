@@ -13,6 +13,7 @@ import re
 import subprocess
 import sys
 import threading
+import time
 import wave
 from pathlib import Path
 
@@ -80,6 +81,74 @@ def extract_json(raw: str) -> dict:
         if not m:
             raise ValueError("Respons Gemini bukan JSON valid:\n" + raw[:800])
         return json.loads(m.group(0))
+
+
+def list_api_models(client) -> list[str]:
+    names = []
+    try:
+        for m in client.models.list():
+            name = (getattr(m, "name", "") or "").replace("models/", "")
+            if name:
+                names.append(name)
+    except Exception as exc:
+        print(f"Peringatan: gagal membaca daftar model API ({exc})", flush=True)
+    return names
+
+
+def generate_with_fallback(client, preferred_model: str, contents, config, kind: str = "text"):
+    """Mencoba model pilihan dengan auto-retry (503/429) dan auto-pindah model jika padat atau 404."""
+    candidates = [preferred_model]
+    fetched_fallbacks = False
+    last_err = None
+    idx = 0
+
+    while idx < len(candidates):
+        model_name = candidates[idx]
+        idx += 1
+        max_tries = 3
+
+        for attempt in range(1, max_tries + 1):
+            try:
+                if idx > 1 or attempt > 1:
+                    print(f"Memanggil model {kind}: {model_name} (percobaan {attempt}/{max_tries})...", flush=True)
+                return client.models.generate_content(model=model_name, contents=contents, config=config)
+            except Exception as exc:
+                last_err = exc
+                msg = str(exc)
+                is_not_found = "404" in msg or "NOT_FOUND" in msg
+                is_busy = any(k in msg for k in ("503", "UNAVAILABLE", "429", "RESOURCE_EXHAUSTED", "500", "INTERNAL", "high demand"))
+
+                if is_not_found:
+                    print(f"Model {model_name} tidak ditemukan (404), cari pengganti...", flush=True)
+                    break
+
+                if is_busy:
+                    if attempt < max_tries:
+                        wait_s = 12 * attempt
+                        print(f"Model {model_name} sedang sibuk/limit ({msg[:120]}). Tunggu {wait_s} detik...", flush=True)
+                        time.sleep(wait_s)
+                        continue
+                    print(f"Model {model_name} masih sibuk setelah {max_tries}x coba, pindah ke model cadangan...", flush=True)
+                    break
+
+                raise
+
+        if not fetched_fallbacks:
+            fetched_fallbacks = True
+            avail = list_api_models(client)
+            if kind == "tts":
+                found = [m for m in avail if "tts" in m.lower()]
+                found.sort(key=lambda x: ("flash" not in x.lower(), x))
+            else:
+                skip = ("tts", "embed", "imagen", "veo", "aqa", "robotics", "computer-use", "live", "native-audio", "image")
+                found = [m for m in avail if m.startswith("gemini-") and not any(k in m.lower() for k in skip)]
+                found.sort(reverse=True)
+            for f in found:
+                if f not in candidates:
+                    candidates.append(f)
+            print(f"Daftar antrean model {kind}: {', '.join(candidates[:8])}", flush=True)
+
+    raise last_err
 
 
 def parse_timecode(tc: str) -> float:
@@ -227,10 +296,12 @@ Kembalikan HANYA JSON valid:
   "arahan_gaya_tts": "..."
 }}
 """
-    resp = client.models.generate_content(
-        model=text_model,
-        contents=prompt,
-        config=types.GenerateContentConfig(response_mime_type="application/json", temperature=0.8),
+    resp = generate_with_fallback(
+        client,
+        text_model,
+        prompt,
+        types.GenerateContentConfig(response_mime_type="application/json", temperature=0.8),
+        kind="text",
     )
     data = extract_json(resp.text)
     if not data.get("naskah_tts") or not data.get("timestamp_srt"):
@@ -246,10 +317,11 @@ def generate_tts_gemini(client, types, tts_model: str, naskah_tts: str, voice_na
         f"{naskah_tts}"
     )
     print(f"Memanggil Gemini TTS API ({tts_model}, suara: {voice_name})...", flush=True)
-    resp = client.models.generate_content(
-        model=tts_model,
-        contents=tts_prompt,
-        config=types.GenerateContentConfig(
+    resp = generate_with_fallback(
+        client,
+        tts_model,
+        tts_prompt,
+        types.GenerateContentConfig(
             response_modalities=["AUDIO"],
             speech_config=types.SpeechConfig(
                 voice_config=types.VoiceConfig(
@@ -257,6 +329,7 @@ def generate_tts_gemini(client, types, tts_model: str, naskah_tts: str, voice_na
                 )
             ),
         ),
+        kind="tts",
     )
 
     audio_bytes, mime_type = None, ""
@@ -436,10 +509,12 @@ Kembalikan HANYA JSON valid:
 }}
 """
     print(f"Membuat kode adegan 3D dengan {text_model}...", flush=True)
-    resp = client.models.generate_content(
-        model=text_model,
-        contents=prompt,
-        config=types.GenerateContentConfig(response_mime_type="application/json", temperature=0.4),
+    resp = generate_with_fallback(
+        client,
+        text_model,
+        prompt,
+        types.GenerateContentConfig(response_mime_type="application/json", temperature=0.4),
+        kind="text",
     )
     parsed = extract_json(resp.text)
     files = parsed.get("files") if isinstance(parsed.get("files"), dict) else parsed
@@ -470,17 +545,18 @@ Kembalikan HANYA JSON valid berisi seluruh file `.ts` yang sudah diperbaiki (len
 }}
 """
     print(f"Mengirim laporan error ke {text_model} untuk perbaikan otomatis...", flush=True)
-    resp = client.models.generate_content(
-        model=text_model,
-        contents=prompt,
-        config=types.GenerateContentConfig(response_mime_type="application/json", temperature=0.25),
+    resp = generate_with_fallback(
+        client,
+        text_model,
+        prompt,
+        types.GenerateContentConfig(response_mime_type="application/json", temperature=0.25),
+        kind="text",
     )
     parsed = extract_json(resp.text)
     return parsed.get("files") if isinstance(parsed.get("files"), dict) else parsed
 
 
 def export_render_plan(story_dir: Path, scale: float, max_servers: int, check_status: str) -> dict:
-    """Membaca total frame/fps & meracik master sfx.wav satu kali agar 20 server tinggal render video."""
     sys.path.insert(0, str(ROOT / "scripts"))
     sys.path.insert(0, str(ROOT / "hp"))
     import hp
@@ -571,7 +647,7 @@ def run_prepare() -> None:
     suara_tts = env("SUARA_TTS", "Charon")
     path_file_dub = env("PATH_FILE_DUB")
     catatan_visual = env("CATATAN_VISUAL")
-    text_model = env("MODEL_TEKS", "gemini-2.5-pro")
+    text_model = env("MODEL_TEKS", "gemini-3.8-flash")
     tts_model = env("MODEL_TTS", "gemini-2.5-flash-preview-tts")
     scale = float(env("SKALA_RENDER", "0.67"))
     max_revisi = int(env("MAX_REVISI", "2"))
@@ -648,7 +724,6 @@ def run_prepare() -> None:
     (story_dir / "words.json").write_text(json.dumps(words_data, ensure_ascii=False, indent=1), encoding="utf-8")
     (story_dir / "timestamp_final.srt").write_text(words_json_to_srt(words_data), encoding="utf-8")
 
-    # Generate kode 3D + validasi & auto-fix
     skill_ctx = build_skill_context()
     gen_files = generate_story_code(client, types, text_model, story_name, words_data, catatan_visual, skill_ctx)
     for fname, content in gen_files.items():
@@ -670,7 +745,6 @@ def run_prepare() -> None:
         elif chk.returncode != 2:
             raise RuntimeError("Build cerita gagal setelah percobaan perbaikan otomatis:\n" + last_check_log)
 
-    # Ambience (suara.py) & musik latar
     if (story_dir / "suara.py").exists() and (ROOT / "scripts" / "bangku.py").exists():
         run_cmd([sys.executable, "scripts/bangku.py", str(story_dir)], check=False)
 
@@ -690,7 +764,6 @@ def run_prepare() -> None:
 
 
 def run_merge() -> None:
-    """Menggabungkan 20 potongan video + mencampur audio utuh (voice, music, sfx) dalam 1 langkah."""
     sys.path.insert(0, str(ROOT / "scripts"))
     sys.path.insert(0, str(ROOT / "hp"))
     import render
@@ -745,7 +818,6 @@ def run_merge() -> None:
         ]
         run_cmd(cmd_re, check=True)
 
-    # Buat contact sheet preview (video_sheet.jpg)
     per = 2
     tiles = int(duration * per) + 1
     sheet = outdir / "video_sheet.jpg"
