@@ -28,8 +28,31 @@ on:
         description: "WAJIB jika isi naskah sendiri / tahap2 (00:00.0-00:02.5: Teks | ... atau file:input/sub.srt)"
         required: false
         type: string
+      mesin_tts:
+        description: "Mesin suara dubbing"
+        required: true
+        default: "elevenlabs_fallback_gemini"
+        type: choice
+        options:
+          - elevenlabs_fallback_gemini
+          - elevenlabs
+          - gemini_tts
+      elevenlabs_voice:
+        description: "Nama suara atau Voice ID ElevenLabs (cth: George, Sarah, Adam, atau Voice ID)"
+        required: false
+        default: "George"
+        type: string
+      elevenlabs_model:
+        description: "Model ElevenLabs TTS"
+        required: false
+        default: "eleven_multilingual_v2"
+        type: choice
+        options:
+          - eleven_multilingual_v2
+          - eleven_flash_v2_5
+          - eleven_v3
       suara_tts:
-        description: "Suara Google AI Studio TTS (untuk full_otomatis)"
+        description: "Suara Google AI Studio TTS (jika pilih gemini_tts atau fallback)"
         required: false
         default: "Charon"
         type: choice
@@ -68,13 +91,21 @@ on:
           - "10"
           - "5"
           - "1"
+      mode_validasi:
+        description: "Validasi sebelum render (cepat = anti-timeout untuk cerita panjang)"
+        required: true
+        default: "cepat"
+        type: choice
+        options:
+          - cepat
+          - lengkap
       model_teks:
         description: "Model Gemini pembuat naskah & kode 3D"
         required: true
         default: "gemini-helium"
         type: string
       model_tts:
-        description: "Model Gemini TTS (otomatis cari pengganti jika 404)"
+        description: "Model Gemini TTS (cadangan)"
         required: true
         default: "gemini-2.5-flash-preview-tts"
         type: string
@@ -91,7 +122,7 @@ permissions:
 jobs:
   prepare:
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 60
     outputs:
       should_render: ${{ steps.prep.outputs.should_render }}
       matrix: ${{ steps.prep.outputs.matrix }}
@@ -139,10 +170,16 @@ jobs:
           CHROME_PATH=$(python3 -c "from playwright.sync_api import sync_playwright; p = sync_playwright().start(); print(p.chromium.executable_path); p.stop()")
           echo "CHROME=$CHROME_PATH" >> "$GITHUB_ENV"
 
-      - name: Siapkan Naskah, TTS, Kode 3D & Rencana 20 Server
+      - name: Siapkan Naskah, TTS (ElevenLabs/Gemini), Kode 3D & Rencana 20 Server
         id: prep
         env:
+          PYTHONUNBUFFERED: "1"
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          ELEVENLABS_API_KEY: ${{ secrets.ELEVENLABS_API_KEY }}
+          MESIN_TTS: ${{ inputs.mesin_tts }}
+          ELEVENLABS_VOICE: ${{ inputs.elevenlabs_voice }}
+          ELEVENLABS_MODEL: ${{ inputs.elevenlabs_model }}
+          MODE_VALIDASI: ${{ inputs.mode_validasi }}
           MODE_KERJA: ${{ inputs.mode_kerja }}
           NAMA_CERITA: ${{ inputs.nama_cerita }}
           IDE_CERITA: ${{ inputs.ide_cerita }}
@@ -161,7 +198,7 @@ jobs:
           else
             export SKALA_RENDER="0.67"
           fi
-          python3 scripts/auto_studio.py --stage prepare
+          python3 -u scripts/auto_studio.py --stage prepare
 
       - name: Upload Naskah & Timestamp (khusus Tahap 1)
         if: steps.prep.outputs.should_render != 'true'
@@ -187,7 +224,7 @@ jobs:
     needs: prepare
     if: needs.prepare.outputs.should_render == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 45
     strategy:
       fail-fast: true
       max-parallel: 20
@@ -239,9 +276,8 @@ jobs:
           else
             export SKALA_RENDER="0.67"
           fi
-          # Hapus salinan lokal voice.wav agar chunk tetap video-only tapi words.json (subtitle & durasi) tetap dimuat
           rm -f "stories/${{ needs.prepare.outputs.story_slug }}/voice.wav"
-          python3 scripts/render.py "${{ needs.prepare.outputs.story_slug }}" \
+          python3 -u scripts/render.py "${{ needs.prepare.outputs.story_slug }}" \
             --video "part_${{ matrix.id }}.mp4" \
             --frames "${{ matrix.start }}-${{ matrix.end }}" \
             --scale "$SKALA_RENDER" \
@@ -258,7 +294,7 @@ jobs:
     needs: [prepare, render-chunks]
     if: needs.prepare.outputs.should_render == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 20
 
     steps:
       - name: Checkout repository
@@ -297,9 +333,10 @@ jobs:
 
       - name: Gabung Video & Campur Audio Utuh (Voice + Music + SFX)
         env:
+          PYTHONUNBUFFERED: "1"
           STORY_SLUG: ${{ needs.prepare.outputs.story_slug }}
           PARTS_DIR: stories/${{ needs.prepare.outputs.story_slug }}/out/parts
-        run: python3 scripts/auto_studio.py --stage merge
+        run: python3 -u scripts/auto_studio.py --stage merge
 
       - name: Upload Hasil Final (Video MP4, Preview, Naskah, Timestamp)
         uses: actions/upload-artifact@v4
