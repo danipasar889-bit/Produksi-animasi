@@ -13,19 +13,15 @@ on:
           - tahap1_buat_naskah
           - tahap2_render_dub
       nama_cerita:
-        description: "Nama folder proyek (huruf kecil, tanpa spasi, cth: jam-ajaib)"
-        required: true
+        description: "Nama folder proyek (opsional — kosongkan agar otomatis dibuat AI)"
+        required: false
         type: string
       ide_cerita:
         description: "Isi ide cerita (AI otomatis buat naskah bertag TTS + timestamp)"
         required: false
         type: string
       naskah:
-        description: "Isi jika punya naskah sendiri (pisah baris dgn | atau file:input/naskah.txt)"
-        required: false
-        type: string
-      timestamp:
-        description: "WAJIB jika isi naskah sendiri / tahap2 (00:00.0-00:02.5: Teks | ... atau file:input/sub.srt)"
+        description: "Isi jika punya naskah sendiri (timestamp otomatis; pisah baris dgn | atau file:input/naskah.txt)"
         required: false
         type: string
       mesin_tts:
@@ -38,7 +34,7 @@ on:
           - elevenlabs
           - gemini_tts
       elevenlabs_voice:
-        description: "Nama suara atau Voice ID ElevenLabs (cth: George, Sarah, Adam, atau Voice ID)"
+        description: "Nama suara atau Voice ID ElevenLabs (cth: George, Andi, atau paste Voice ID)"
         required: false
         default: "George"
         type: string
@@ -81,16 +77,6 @@ on:
         options:
           - "720p (scale 0.67)"
           - "1080p (scale 1.0)"
-      jumlah_server:
-        description: "Jumlah server paralel GitHub Actions"
-        required: true
-        default: "20"
-        type: choice
-        options:
-          - "20"
-          - "10"
-          - "5"
-          - "1"
       mode_validasi:
         description: "Validasi sebelum render (cepat = anti-timeout untuk cerita panjang)"
         required: true
@@ -184,13 +170,12 @@ jobs:
           NAMA_CERITA: ${{ inputs.nama_cerita }}
           IDE_CERITA: ${{ inputs.ide_cerita }}
           NASKAH: ${{ inputs.naskah }}
-          TIMESTAMP: ${{ inputs.timestamp }}
           SUARA_TTS: ${{ inputs.suara_tts }}
           PATH_FILE_DUB: ${{ inputs.path_file_dub }}
           CATATAN_VISUAL: ${{ inputs.catatan_visual }}
           MODEL_TEKS: ${{ inputs.model_teks }}
           MODEL_TTS: ${{ inputs.model_tts }}
-          JUMLAH_SERVER: ${{ inputs.jumlah_server }}
+          JUMLAH_SERVER: "20"
           MAX_REVISI: "2"
         run: |
           if [ "${{ inputs.resolusi }}" = "1080p (scale 1.0)" ]; then
