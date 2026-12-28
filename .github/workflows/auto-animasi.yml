@@ -39,12 +39,12 @@ on:
           - "potret (9:16)"
           - "lanskap (16:9)"
       gaya_visual:
-        description: "Gaya visual khusus jika didukung skill (opsional, cth: 2.5D, 3D, Stickman, Roblox, Minecraft)"
+        description: "Gaya visual jika didukung skill (opsional, cth: 2.5D, 3D, Stickman, Roblox, Minecraft, Blender)"
         required: false
         default: ""
         type: string
       fps:
-        description: "FPS render (dipakai adapter Remotion/Custom; stickman-3d ikuti engine)"
+        description: "FPS render (dipakai Remotion/Three.js/Blender/Python; stickman-3d ikuti engine)"
         required: true
         default: "30"
         type: choice
@@ -137,7 +137,11 @@ jobs:
       matrix: ${{ steps.prep.outputs.matrix }}
       story_slug: ${{ steps.prep.outputs.story_slug }}
       project_dir: ${{ steps.prep.outputs.project_dir }}
-      engine_type: ${{ steps.prep.outputs.engine_type }}
+      engine_type: ${{ steps.detect.outputs.engine_type }}
+      needs_node: ${{ steps.detect.outputs.needs_node }}
+      needs_playwright: ${{ steps.detect.outputs.needs_playwright }}
+      needs_blender: ${{ steps.detect.outputs.needs_blender }}
+      needs_manim: ${{ steps.detect.outputs.needs_manim }}
 
     steps:
       - name: Checkout repository
@@ -165,34 +169,58 @@ jobs:
           cp /tmp/_auto_studio_keep.py scripts/auto_studio.py
           ls -la
 
-      - name: Setup Node.js 20
-        uses: actions/setup-node@v4
-        with:
-          node-version: "20"
-
       - name: Setup Python 3.11
         uses: actions/setup-python@v5
         with:
           python-version: "3.11"
 
-      - name: Install FFmpeg & Dependensi Node/Python
+      - name: Deteksi Otomatis Jenis Skill & Mesin Render
+        id: detect
+        run: python3 -u scripts/auto_studio.py --stage detect
+
+      - name: Setup Node.js 20 (jika dibutuhkan skill)
+        if: steps.detect.outputs.needs_node == 'true'
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Install Runtime Otomatis (${{ steps.detect.outputs.engine_type }})
         run: |
           sudo apt-get update
           sudo apt-get install -y ffmpeg
+          python3 -m pip install --upgrade pip
+          pip install google-genai numpy faster-whisper
+
           if [ -f "package.json" ]; then
             npm install --no-audit --no-fund
           fi
-          python3 -m pip install --upgrade pip
-          pip install google-genai numpy playwright faster-whisper
 
-      - name: Install Browser & WebGL Runtime (lewati jika hanya tahap 1)
-        if: inputs.mode_kerja != 'tahap1_buat_naskah'
-        run: |
-          python3 -m playwright install --with-deps chromium
-          CHROME_PATH=$(python3 -c "from playwright.sync_api import sync_playwright; p = sync_playwright().start(); print(p.chromium.executable_path); p.stop()")
-          echo "CHROME=$CHROME_PATH" >> "$GITHUB_ENV"
-          if [ -f "package.json" ] && grep -qi "remotion" package.json; then
-            npx remotion browser ensure || true
+          if [ "${{ inputs.mode_kerja }}" != "tahap1_buat_naskah" ]; then
+            if [ "${{ steps.detect.outputs.needs_playwright }}" = "true" ]; then
+              pip install playwright
+              python3 -m playwright install --with-deps chromium
+              CHROME_PATH=$(python3 -c "from playwright.sync_api import sync_playwright; p = sync_playwright().start(); print(p.chromium.executable_path); p.stop()")
+              echo "CHROME=$CHROME_PATH" >> "$GITHUB_ENV"
+            fi
+
+            if [ "${{ steps.detect.outputs.engine_type }}" = "remotion" ]; then
+              npx remotion browser ensure || true
+            fi
+
+            if [ "${{ steps.detect.outputs.needs_blender }}" = "true" ]; then
+              sudo apt-get install -y blender xvfb libgl1-mesa-dri libegl1
+            fi
+
+            if [ "${{ steps.detect.outputs.engine_type }}" = "python" ]; then
+              pip install pillow matplotlib opencv-python-headless imageio imageio-ffmpeg
+              if [ "${{ steps.detect.outputs.needs_manim }}" = "true" ]; then
+                sudo apt-get install -y libcairo2-dev libpango1.0-dev pkg-config
+                pip install manim
+              fi
+              if [ -f "requirements.txt" ]; then
+                pip install -r requirements.txt || true
+              fi
+            fi
           fi
 
       - name: Siapkan Naskah, TTS, Kode Animasi & Rencana 20 Server
@@ -289,7 +317,8 @@ jobs:
           name: bundle-cerita
           path: ${{ needs.prepare.outputs.project_dir }}
 
-      - name: Setup Node.js 20
+      - name: Setup Node.js 20 (jika dibutuhkan skill)
+        if: needs.prepare.outputs.needs_node == 'true'
         uses: actions/setup-node@v4
         with:
           node-version: "20"
@@ -299,19 +328,40 @@ jobs:
         with:
           python-version: "3.11"
 
-      - name: Install Runtime Render Sesuai Adapter (${{ needs.prepare.outputs.engine_type }})
+      - name: Install Runtime Render (${{ needs.prepare.outputs.engine_type }})
         run: |
           sudo apt-get update
           sudo apt-get install -y ffmpeg
+          pip install numpy
+
           if [ -f "package.json" ]; then
             npm install --no-audit --no-fund
           fi
-          pip install playwright numpy
-          python3 -m playwright install --with-deps chromium
-          CHROME_PATH=$(python3 -c "from playwright.sync_api import sync_playwright; p = sync_playwright().start(); print(p.chromium.executable_path); p.stop()")
-          echo "CHROME=$CHROME_PATH" >> "$GITHUB_ENV"
+
+          if [ "${{ needs.prepare.outputs.needs_playwright }}" = "true" ]; then
+            pip install playwright
+            python3 -m playwright install --with-deps chromium
+            CHROME_PATH=$(python3 -c "from playwright.sync_api import sync_playwright; p = sync_playwright().start(); print(p.chromium.executable_path); p.stop()")
+            echo "CHROME=$CHROME_PATH" >> "$GITHUB_ENV"
+          fi
+
           if [ "${{ needs.prepare.outputs.engine_type }}" = "remotion" ]; then
             npx remotion browser ensure || true
+          fi
+
+          if [ "${{ needs.prepare.outputs.needs_blender }}" = "true" ]; then
+            sudo apt-get install -y blender xvfb libgl1-mesa-dri libegl1
+          fi
+
+          if [ "${{ needs.prepare.outputs.engine_type }}" = "python" ]; then
+            pip install pillow matplotlib opencv-python-headless imageio imageio-ffmpeg
+            if [ "${{ needs.prepare.outputs.needs_manim }}" = "true" ]; then
+              sudo apt-get install -y libcairo2-dev libpango1.0-dev pkg-config
+              pip install manim
+            fi
+            if [ -f "requirements.txt" ]; then
+              pip install -r requirements.txt || true
+            fi
           fi
 
       - name: Render Chunk ${{ matrix.id }} (frame ${{ matrix.start }}-${{ matrix.end }})
@@ -414,10 +464,12 @@ jobs:
             "$PDIR/timestamp_final.srt" \
             "$PDIR/words.json" \
             "$PDIR/voice.wav" \
-            "$PDIR/suara.py" \
             "$PDIR"/*.ts \
             "$PDIR"/*.tsx \
-            "$PDIR"/*.js; do
+            "$PDIR"/*.js \
+            "$PDIR"/*.html \
+            "$PDIR"/*.css \
+            "$PDIR"/*.py; do
             [ -f "$f" ] && cp "$f" _upload_berkas/
           done
 
@@ -439,7 +491,6 @@ jobs:
               --latest
           fi
 
-          # Auto-hapus Release & Tag lama (hanya sisakan 3 video terbaru)
           OLD_TAGS=$(gh release list --repo "${{ github.repository }}" --limit 100 --json tagName --jq '.[].tagName' | grep '^video-' | tail -n +4 || true)
           for OLD_TAG in $OLD_TAGS; do
             echo "Menghapus release & tag lama: $OLD_TAG"
