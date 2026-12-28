@@ -71,11 +71,13 @@ on:
       model_teks:
         description: "Model Gemini pembuat naskah & kode 3D"
         required: true
-        default: "gemini-2.5-pro"
-        type: choice
-        options:
-          - gemini-2.5-pro
-          - gemini-2.5-flash
+        default: "gemini-3.8-flash"
+        type: string
+      model_tts:
+        description: "Model Gemini TTS (otomatis cari pengganti jika 404)"
+        required: true
+        default: "gemini-2.5-flash-preview-tts"
+        type: string
       simpan_ke_repo:
         description: "Commit folder cerita (kode, naskah, timestamp) ke repo setelah selesai?"
         required: false
@@ -150,7 +152,7 @@ jobs:
           PATH_FILE_DUB: ${{ inputs.path_file_dub }}
           CATATAN_VISUAL: ${{ inputs.catatan_visual }}
           MODEL_TEKS: ${{ inputs.model_teks }}
-          MODEL_TTS: "gemini-2.5-flash-preview-tts"
+          MODEL_TTS: ${{ inputs.model_tts }}
           JUMLAH_SERVER: ${{ inputs.jumlah_server }}
           MAX_REVISI: "2"
         run: |
