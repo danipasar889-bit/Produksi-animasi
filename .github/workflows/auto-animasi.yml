@@ -1,4 +1,4 @@
-name: Auto Studio Stickman 3D (20 Server Paralel)
+name: Auto Studio Animasi Universal (20 Server Paralel)
 
 on:
   workflow_dispatch:
@@ -17,13 +17,41 @@ on:
         required: false
         type: string
       ide_cerita:
-        description: "Isi ide cerita (AI otomatis buat naskah bertag TTS + timestamp)"
+        description: "Isi ide cerita (WAJIB isi kolom durasi di bawah jika tanpa naskah)"
         required: false
         type: string
       naskah:
-        description: "Isi jika punya naskah sendiri (timestamp otomatis; pisah baris dgn | atau file:input/naskah.txt)"
+        description: "Isi jika punya naskah sendiri (kolom durasi kosongkan/diabaikan; pisah baris dgn | atau file:input/naskah.txt)"
         required: false
         type: string
+      durasi:
+        description: "WAJIB diisi dalam detik (cth: 30, 60, 120) jika pakai ide_cerita saja; kosongkan jika pakai naskah sendiri"
+        required: false
+        default: ""
+        type: string
+      orientasi:
+        description: "Orientasi layar (otomatis_skill = ikuti aturan SKILL.md)"
+        required: true
+        default: "otomatis_skill"
+        type: choice
+        options:
+          - otomatis_skill
+          - "potret (9:16)"
+          - "lanskap (16:9)"
+      gaya_visual:
+        description: "Gaya visual khusus jika didukung skill (opsional, cth: 2.5D, 3D, Stickman, Roblox, Minecraft)"
+        required: false
+        default: ""
+        type: string
+      fps:
+        description: "FPS render (dipakai adapter Remotion/Custom; stickman-3d ikuti engine)"
+        required: true
+        default: "30"
+        type: choice
+        options:
+          - "30"
+          - "24"
+          - "60"
       mesin_tts:
         description: "Mesin suara dubbing"
         required: true
@@ -86,7 +114,7 @@ on:
           - cepat
           - lengkap
       model_teks:
-        description: "Model Gemini pembuat naskah & kode 3D"
+        description: "Model Gemini pembuat naskah & kode animasi"
         required: true
         default: "gemini-helium"
         type: string
@@ -113,50 +141,66 @@ jobs:
       should_render: ${{ steps.prep.outputs.should_render }}
       matrix: ${{ steps.prep.outputs.matrix }}
       story_slug: ${{ steps.prep.outputs.story_slug }}
+      project_dir: ${{ steps.prep.outputs.project_dir }}
+      engine_type: ${{ steps.prep.outputs.engine_type }}
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Ekstrak stickman-3d-hp.zip otomatis
+      - name: Ekstrak Paket Skill ZIP Otomatis (jika ada)
         run: |
-          if [ -f "stickman-3d-hp.zip" ]; then
-            unzip -q -o stickman-3d-hp.zip
-            cp -a stickman-3d/. .
-            rm -rf stickman-3d
+          cp scripts/auto_studio.py /tmp/_auto_studio_keep.py
+          SKILL_ZIP=$(find . -maxdepth 1 -type f -name '*.zip' | sort | head -n 1 || true)
+          if [ -n "$SKILL_ZIP" ]; then
+            echo "Mengekstrak paket skill: $SKILL_ZIP"
+            rm -rf _unzip_tmp && mkdir -p _unzip_tmp
+            unzip -q -o "$SKILL_ZIP" -d _unzip_tmp
+            rm -rf _unzip_tmp/__MACOSX
+            SUBDIRS=$(find _unzip_tmp -mindepth 1 -maxdepth 1 -type d)
+            TOPFILES=$(find _unzip_tmp -mindepth 1 -maxdepth 1 -type f)
+            if [ -z "$TOPFILES" ] && [ "$(echo "$SUBDIRS" | grep -c .)" -eq 1 ]; then
+              cp -a "$SUBDIRS"/. .
+            else
+              cp -a _unzip_tmp/. .
+            fi
+            rm -rf _unzip_tmp
           fi
-          ls -la package.json SKILL.md scripts/render.py scripts/auto_studio.py
+          mkdir -p scripts
+          cp /tmp/_auto_studio_keep.py scripts/auto_studio.py
+          ls -la
 
       - name: Setup Node.js 20
         uses: actions/setup-node@v4
         with:
           node-version: "20"
-          cache: "npm"
 
       - name: Setup Python 3.11
         uses: actions/setup-python@v5
         with:
           python-version: "3.11"
 
-      - name: Install FFmpeg & dependensi Node
+      - name: Install FFmpeg & Dependensi Node/Python
         run: |
           sudo apt-get update
           sudo apt-get install -y ffmpeg
-          npm install --no-audit --no-fund
-
-      - name: Install dependensi Python (Gemini, Playwright, Whisper)
-        run: |
+          if [ -f "package.json" ]; then
+            npm install --no-audit --no-fund
+          fi
           python3 -m pip install --upgrade pip
           pip install google-genai numpy playwright faster-whisper
 
-      - name: Install Chromium (lewati jika hanya tahap 1)
+      - name: Install Browser & WebGL Runtime (lewati jika hanya tahap 1)
         if: inputs.mode_kerja != 'tahap1_buat_naskah'
         run: |
           python3 -m playwright install --with-deps chromium
           CHROME_PATH=$(python3 -c "from playwright.sync_api import sync_playwright; p = sync_playwright().start(); print(p.chromium.executable_path); p.stop()")
           echo "CHROME=$CHROME_PATH" >> "$GITHUB_ENV"
+          if [ -f "package.json" ] && grep -qi "remotion" package.json; then
+            npx remotion browser ensure || true
+          fi
 
-      - name: Siapkan Naskah, TTS (ElevenLabs/Gemini), Kode 3D & Rencana 20 Server
+      - name: Siapkan Naskah, TTS, Kode Animasi & Rencana 20 Server
         id: prep
         env:
           PYTHONUNBUFFERED: "1"
@@ -170,6 +214,10 @@ jobs:
           NAMA_CERITA: ${{ inputs.nama_cerita }}
           IDE_CERITA: ${{ inputs.ide_cerita }}
           NASKAH: ${{ inputs.naskah }}
+          DURASI_DETIK: ${{ inputs.durasi }}
+          ORIENTASI: ${{ inputs.orientasi }}
+          GAYA_VISUAL: ${{ inputs.gaya_visual }}
+          FPS: ${{ inputs.fps }}
           SUARA_TTS: ${{ inputs.suara_tts }}
           PATH_FILE_DUB: ${{ inputs.path_file_dub }}
           CATATAN_VISUAL: ${{ inputs.catatan_visual }}
@@ -191,18 +239,18 @@ jobs:
         with:
           name: naskah-${{ steps.prep.outputs.story_slug }}-${{ github.run_number }}
           path: |
-            stories/${{ steps.prep.outputs.story_slug }}/naskah_tts.txt
-            stories/${{ steps.prep.outputs.story_slug }}/script.txt
-            stories/${{ steps.prep.outputs.story_slug }}/timestamp_estimasi.srt
+            ${{ steps.prep.outputs.project_dir }}/naskah_tts.txt
+            ${{ steps.prep.outputs.project_dir }}/script.txt
+            ${{ steps.prep.outputs.project_dir }}/timestamp_estimasi.srt
 
-      - name: Upload Bundle Cerita untuk 20 Server Render
+      - name: Upload Bundle Proyek untuk 20 Server Render
         if: steps.prep.outputs.should_render == 'true'
         uses: actions/upload-artifact@v4
         with:
           name: bundle-cerita
           path: |
-            stories/${{ steps.prep.outputs.story_slug }}/**
-            !stories/${{ steps.prep.outputs.story_slug }}/out/.build/**
+            ${{ steps.prep.outputs.project_dir }}/**
+            !${{ steps.prep.outputs.project_dir }}/out/.build/**
           retention-days: 1
 
   render-chunks:
@@ -219,60 +267,79 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Ekstrak stickman-3d-hp.zip otomatis
+      - name: Ekstrak Paket Skill ZIP Otomatis (jika ada)
         run: |
-          if [ -f "stickman-3d-hp.zip" ]; then
-            unzip -q -o stickman-3d-hp.zip
-            cp -a stickman-3d/. .
-            rm -rf stickman-3d
+          cp scripts/auto_studio.py /tmp/_auto_studio_keep.py
+          SKILL_ZIP=$(find . -maxdepth 1 -type f -name '*.zip' | sort | head -n 1 || true)
+          if [ -n "$SKILL_ZIP" ]; then
+            rm -rf _unzip_tmp && mkdir -p _unzip_tmp
+            unzip -q -o "$SKILL_ZIP" -d _unzip_tmp
+            rm -rf _unzip_tmp/__MACOSX
+            SUBDIRS=$(find _unzip_tmp -mindepth 1 -maxdepth 1 -type d)
+            TOPFILES=$(find _unzip_tmp -mindepth 1 -maxdepth 1 -type f)
+            if [ -z "$TOPFILES" ] && [ "$(echo "$SUBDIRS" | grep -c .)" -eq 1 ]; then
+              cp -a "$SUBDIRS"/. .
+            else
+              cp -a _unzip_tmp/. .
+            fi
+            rm -rf _unzip_tmp
           fi
+          mkdir -p scripts
+          cp /tmp/_auto_studio_keep.py scripts/auto_studio.py
 
-      - name: Download Bundle Cerita
+      - name: Download Bundle Proyek
         uses: actions/download-artifact@v4
         with:
           name: bundle-cerita
-          path: stories/${{ needs.prepare.outputs.story_slug }}
+          path: ${{ needs.prepare.outputs.project_dir }}
 
       - name: Setup Node.js 20
         uses: actions/setup-node@v4
         with:
           node-version: "20"
-          cache: "npm"
 
       - name: Setup Python 3.11
         uses: actions/setup-python@v5
         with:
           python-version: "3.11"
 
-      - name: Install FFmpeg, Node & Playwright
+      - name: Install Runtime Render Sesuai Adapter (${{ needs.prepare.outputs.engine_type }})
         run: |
           sudo apt-get update
           sudo apt-get install -y ffmpeg
-          npm install --no-audit --no-fund
+          if [ -f "package.json" ]; then
+            npm install --no-audit --no-fund
+          fi
           pip install playwright numpy
           python3 -m playwright install --with-deps chromium
           CHROME_PATH=$(python3 -c "from playwright.sync_api import sync_playwright; p = sync_playwright().start(); print(p.chromium.executable_path); p.stop()")
           echo "CHROME=$CHROME_PATH" >> "$GITHUB_ENV"
+          if [ "${{ needs.prepare.outputs.engine_type }}" = "remotion" ]; then
+            npx remotion browser ensure || true
+          fi
 
       - name: Render Chunk ${{ matrix.id }} (frame ${{ matrix.start }}-${{ matrix.end }})
+        env:
+          PYTHONUNBUFFERED: "1"
+          STORY_SLUG: ${{ needs.prepare.outputs.story_slug }}
+          PROJECT_DIR: ${{ needs.prepare.outputs.project_dir }}
+          ENGINE_TYPE: ${{ needs.prepare.outputs.engine_type }}
         run: |
           if [ "${{ inputs.resolusi }}" = "1080p (scale 1.0)" ]; then
             export SKALA_RENDER="1.0"
           else
             export SKALA_RENDER="0.67"
           fi
-          rm -f "stories/${{ needs.prepare.outputs.story_slug }}/voice.wav"
-          python3 -u scripts/render.py "${{ needs.prepare.outputs.story_slug }}" \
-            --video "part_${{ matrix.id }}.mp4" \
-            --frames "${{ matrix.start }}-${{ matrix.end }}" \
-            --scale "$SKALA_RENDER" \
-            --no-music --no-sfx
+          python3 -u scripts/auto_studio.py --stage render-chunk \
+            --chunk-id "${{ matrix.id }}" \
+            --start "${{ matrix.start }}" \
+            --end "${{ matrix.end }}"
 
       - name: Upload Potongan Video part-${{ matrix.id }}
         uses: actions/upload-artifact@v4
         with:
           name: part-${{ matrix.id }}
-          path: stories/${{ needs.prepare.outputs.story_slug }}/out/part_${{ matrix.id }}.mp4
+          path: ${{ needs.prepare.outputs.project_dir }}/out/part_${{ matrix.id }}.mp4
           retention-days: 1
 
   merge:
@@ -285,13 +352,25 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Ekstrak stickman-3d-hp.zip otomatis
+      - name: Ekstrak Paket Skill ZIP Otomatis (jika ada)
         run: |
-          if [ -f "stickman-3d-hp.zip" ]; then
-            unzip -q -o stickman-3d-hp.zip
-            cp -a stickman-3d/. .
-            rm -rf stickman-3d
+          cp scripts/auto_studio.py /tmp/_auto_studio_keep.py
+          SKILL_ZIP=$(find . -maxdepth 1 -type f -name '*.zip' | sort | head -n 1 || true)
+          if [ -n "$SKILL_ZIP" ]; then
+            rm -rf _unzip_tmp && mkdir -p _unzip_tmp
+            unzip -q -o "$SKILL_ZIP" -d _unzip_tmp
+            rm -rf _unzip_tmp/__MACOSX
+            SUBDIRS=$(find _unzip_tmp -mindepth 1 -maxdepth 1 -type d)
+            TOPFILES=$(find _unzip_tmp -mindepth 1 -maxdepth 1 -type f)
+            if [ -z "$TOPFILES" ] && [ "$(echo "$SUBDIRS" | grep -c .)" -eq 1 ]; then
+              cp -a "$SUBDIRS"/. .
+            else
+              cp -a _unzip_tmp/. .
+            fi
+            rm -rf _unzip_tmp
           fi
+          mkdir -p scripts
+          cp /tmp/_auto_studio_keep.py scripts/auto_studio.py
 
       - name: Setup Python 3.11 & FFmpeg
         uses: actions/setup-python@v5
@@ -303,49 +382,74 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y ffmpeg
 
-      - name: Download Bundle Cerita
+      - name: Download Bundle Proyek
         uses: actions/download-artifact@v4
         with:
           name: bundle-cerita
-          path: stories/${{ needs.prepare.outputs.story_slug }}
+          path: ${{ needs.prepare.outputs.project_dir }}
 
       - name: Download Semua Potongan Video (part-*)
         uses: actions/download-artifact@v4
         with:
           pattern: part-*
-          path: stories/${{ needs.prepare.outputs.story_slug }}/out/parts
+          path: ${{ needs.prepare.outputs.project_dir }}/out/parts
           merge-multiple: true
 
-      - name: Gabung Video & Campur Audio Utuh (Voice + Music + SFX)
+      - name: Gabung Video & Campur Audio Utuh
         env:
           PYTHONUNBUFFERED: "1"
           STORY_SLUG: ${{ needs.prepare.outputs.story_slug }}
-          PARTS_DIR: stories/${{ needs.prepare.outputs.story_slug }}/out/parts
+          PROJECT_DIR: ${{ needs.prepare.outputs.project_dir }}
+          ENGINE_TYPE: ${{ needs.prepare.outputs.engine_type }}
+          PARTS_DIR: ${{ needs.prepare.outputs.project_dir }}/out/parts
         run: python3 -u scripts/auto_studio.py --stage merge
 
-      - name: Siapkan File Siap Unduh (Tanpa Subfolder)
+      - name: Siapkan Video & Berkas Pendukung (Rata Tanpa Subfolder)
         run: |
           SLUG="${{ needs.prepare.outputs.story_slug }}"
+          PDIR="${{ needs.prepare.outputs.project_dir }}"
           mkdir -p _upload_video _upload_berkas
-          cp "stories/$SLUG/out/out.mp4" "_upload_video/${SLUG}.mp4"
+          cp "$PDIR/out/out.mp4" "_upload_video/${SLUG}.mp4"
           for f in \
-            "stories/$SLUG/out/video_sheet.jpg" \
-            "stories/$SLUG/out/check.json" \
-            "stories/$SLUG/naskah_tts.txt" \
-            "stories/$SLUG/script.txt" \
-            "stories/$SLUG/timestamp_final.srt" \
-            "stories/$SLUG/words.json" \
-            "stories/$SLUG/voice.wav" \
-            "stories/$SLUG/suara.py" \
-            stories/$SLUG/*.ts; do
+            "$PDIR/out/video_sheet.jpg" \
+            "$PDIR/out/check.json" \
+            "$PDIR/naskah_tts.txt" \
+            "$PDIR/script.txt" \
+            "$PDIR/timestamp_final.srt" \
+            "$PDIR/words.json" \
+            "$PDIR/voice.wav" \
+            "$PDIR/suara.py" \
+            "$PDIR"/*.ts \
+            "$PDIR"/*.tsx \
+            "$PDIR"/*.js; do
             [ -f "$f" ] && cp "$f" _upload_berkas/
           done
 
-      - name: Upload Video Final (Langsung MP4 Tanpa Subfolder)
-        uses: actions/upload-artifact@v4
-        with:
-          name: video-${{ needs.prepare.outputs.story_slug }}-${{ github.run_number }}
-          path: _upload_video/${{ needs.prepare.outputs.story_slug }}.mp4
+      - name: Terbitkan Video MP4 ke GitHub Releases (Unduh 1 Klik Tanpa ZIP)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          SLUG="${{ needs.prepare.outputs.story_slug }}"
+          TAG="video-${SLUG}-r${{ github.run_number }}"
+          TITLE="Video: ${SLUG} (#${{ github.run_number }})"
+          NOTES="Video animasi (${{ needs.prepare.outputs.engine_type }}) siap unduh 1 klik tanpa ZIP. Ketuk **${SLUG}.mp4** di bagian **Assets** di bawah."
+          if gh release view "$TAG" --repo "${{ github.repository }}" >/dev/null 2>&1; then
+            gh release upload "$TAG" "_upload_video/${SLUG}.mp4" --clobber --repo "${{ github.repository }}"
+          else
+            gh release create "$TAG" "_upload_video/${SLUG}.mp4" \
+              --repo "${{ github.repository }}" \
+              --title "$TITLE" \
+              --notes "$NOTES" \
+              --latest
+          fi
+          REL_URL=$(gh release view "$TAG" --repo "${{ github.repository }}" --json url -q .url)
+          DL_URL="${REL_URL/\/tag\//\/download\/}/${SLUG}.mp4"
+          {
+            echo ""
+            echo "### Unduh Video MP4 (1 Klik Tanpa ZIP)"
+            echo "- **Unduh Langsung MP4:** $DL_URL"
+            echo "- **Halaman Release:** $REL_URL"
+          } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload Berkas Pendukung (Naskah, Subtitle, Audio, Kode)
         uses: actions/upload-artifact@v4
@@ -375,15 +479,12 @@ jobs:
               }
             }
 
-      - name: Simpan Folder Cerita ke Repo (Opsional)
+      - name: Simpan Folder Proyek ke Repo (Opsional)
         if: inputs.simpan_ke_repo == true
         run: |
+          PDIR="${{ needs.prepare.outputs.project_dir }}"
           git config user.name "Auto Studio Bot"
           git config user.email "actions@github.com"
-          git add "stories/${{ needs.prepare.outputs.story_slug }}/naskah_tts.txt" \
-                  "stories/${{ needs.prepare.outputs.story_slug }}/script.txt" \
-                  "stories/${{ needs.prepare.outputs.story_slug }}/timestamp_*.srt" \
-                  "stories/${{ needs.prepare.outputs.story_slug }}/words.json" \
-                  "stories/${{ needs.prepare.outputs.story_slug }}/*.ts" \
-                  "stories/${{ needs.prepare.outputs.story_slug }}/suara.py" || true
-          git diff --cached --quiet || (git commit -m "auto: cerita ${{ needs.prepare.outputs.story_slug }}" && git push)
+          git add "$PDIR/naskah_tts.txt" "$PDIR/script.txt" "$PDIR/timestamp_"*.srt \
+                  "$PDIR/words.json" "$PDIR/"*.ts "$PDIR/"*.tsx "$PDIR/"*.js "$PDIR/suara.py" 2>/dev/null || true
+          git diff --cached --quiet || (git commit -m "auto: proyek ${{ needs.prepare.outputs.story_slug }}" && git push)
