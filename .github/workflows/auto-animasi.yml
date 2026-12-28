@@ -323,21 +323,36 @@ jobs:
           PARTS_DIR: stories/${{ needs.prepare.outputs.story_slug }}/out/parts
         run: python3 -u scripts/auto_studio.py --stage merge
 
-      - name: Upload Hasil Final (Video MP4, Preview, Naskah, Timestamp)
+      - name: Siapkan File Siap Unduh (Tanpa Subfolder)
+        run: |
+          SLUG="${{ needs.prepare.outputs.story_slug }}"
+          mkdir -p _upload_video _upload_berkas
+          cp "stories/$SLUG/out/out.mp4" "_upload_video/${SLUG}.mp4"
+          for f in \
+            "stories/$SLUG/out/video_sheet.jpg" \
+            "stories/$SLUG/out/check.json" \
+            "stories/$SLUG/naskah_tts.txt" \
+            "stories/$SLUG/script.txt" \
+            "stories/$SLUG/timestamp_final.srt" \
+            "stories/$SLUG/words.json" \
+            "stories/$SLUG/voice.wav" \
+            "stories/$SLUG/suara.py" \
+            stories/$SLUG/*.ts; do
+            [ -f "$f" ] && cp "$f" _upload_berkas/
+          done
+
+      - name: Upload Video Final (Langsung MP4 Tanpa Subfolder)
         uses: actions/upload-artifact@v4
         with:
-          name: hasil-${{ needs.prepare.outputs.story_slug }}-${{ github.run_number }}
-          path: |
-            stories/${{ needs.prepare.outputs.story_slug }}/out/out.mp4
-            stories/${{ needs.prepare.outputs.story_slug }}/out/video_sheet.jpg
-            stories/${{ needs.prepare.outputs.story_slug }}/out/check.json
-            stories/${{ needs.prepare.outputs.story_slug }}/naskah_tts.txt
-            stories/${{ needs.prepare.outputs.story_slug }}/script.txt
-            stories/${{ needs.prepare.outputs.story_slug }}/timestamp_final.srt
-            stories/${{ needs.prepare.outputs.story_slug }}/words.json
-            stories/${{ needs.prepare.outputs.story_slug }}/voice.wav
-            stories/${{ needs.prepare.outputs.story_slug }}/*.ts
-            stories/${{ needs.prepare.outputs.story_slug }}/suara.py
+          name: video-${{ needs.prepare.outputs.story_slug }}-${{ github.run_number }}
+          path: _upload_video/${{ needs.prepare.outputs.story_slug }}.mp4
+
+      - name: Upload Berkas Pendukung (Naskah, Subtitle, Audio, Kode)
+        uses: actions/upload-artifact@v4
+        with:
+          name: berkas-${{ needs.prepare.outputs.story_slug }}-${{ github.run_number }}
+          path: _upload_berkas/
+          if-no-files-found: ignore
 
       - name: Hapus Artifact Sementara (part-* & bundle-cerita)
         uses: actions/github-script@v7
