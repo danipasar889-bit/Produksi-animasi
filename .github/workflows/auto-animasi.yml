@@ -1,0 +1,334 @@
+name: Auto Studio Stickman 3D (20 Server Paralel)
+
+on:
+  workflow_dispatch:
+    inputs:
+      mode_kerja:
+        description: "Pilih mode kerja"
+        required: true
+        default: "full_otomatis"
+        type: choice
+        options:
+          - full_otomatis
+          - tahap1_buat_naskah
+          - tahap2_render_dub
+      nama_cerita:
+        description: "Nama folder proyek (huruf kecil, tanpa spasi, cth: jam-ajaib)"
+        required: true
+        type: string
+      ide_cerita:
+        description: "Isi ide cerita (AI otomatis buat naskah bertag TTS + timestamp)"
+        required: false
+        type: string
+      naskah:
+        description: "Isi jika punya naskah sendiri (pisah baris dgn | atau file:input/naskah.txt)"
+        required: false
+        type: string
+      timestamp:
+        description: "WAJIB jika isi naskah sendiri / tahap2 (00:00.0-00:02.5: Teks | ... atau file:input/sub.srt)"
+        required: false
+        type: string
+      suara_tts:
+        description: "Suara Google AI Studio TTS (untuk full_otomatis)"
+        required: false
+        default: "Charon"
+        type: choice
+        options:
+          - Charon
+          - Enceladus
+          - Kore
+          - Puck
+          - Sulafat
+          - Achird
+          - Zephyr
+      path_file_dub:
+        description: "Khusus tahap2_render_dub: lokasi file dub di repo (cth: input/dub.wav)"
+        required: false
+        default: "input/dub.wav"
+        type: string
+      catatan_visual:
+        description: "Catatan latar, suasana, atau karakter (opsional)"
+        required: false
+        type: string
+      resolusi:
+        description: "Resolusi render video"
+        required: true
+        default: "720p (scale 0.67)"
+        type: choice
+        options:
+          - "720p (scale 0.67)"
+          - "1080p (scale 1.0)"
+      jumlah_server:
+        description: "Jumlah server paralel GitHub Actions"
+        required: true
+        default: "20"
+        type: choice
+        options:
+          - "20"
+          - "10"
+          - "5"
+          - "1"
+      model_teks:
+        description: "Model Gemini pembuat naskah & kode 3D"
+        required: true
+        default: "gemini-2.5-pro"
+        type: choice
+        options:
+          - gemini-2.5-pro
+          - gemini-2.5-flash
+      simpan_ke_repo:
+        description: "Commit folder cerita (kode, naskah, timestamp) ke repo setelah selesai?"
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: write
+  actions: write
+
+jobs:
+  # ==========================================================
+  # TAHAP 1: AI Naskah, Gemini TTS, Kode 3D, Audio & Bagi Frame
+  # ==========================================================
+  prepare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    outputs:
+      should_render: ${{ steps.prep.outputs.should_render }}
+      matrix: ${{ steps.prep.outputs.matrix }}
+      story_slug: ${{ steps.prep.outputs.story_slug }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: "npm"
+
+      - name: Setup Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: "pip"
+
+      - name: Install FFmpeg & dependensi Node
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg
+          npm install --no-audit --no-fund
+
+      - name: Install dependensi Python (Gemini, Playwright, Whisper)
+        run: |
+          python3 -m pip install --upgrade pip
+          pip install google-genai numpy playwright faster-whisper
+
+      - name: Install Chromium (lewati jika hanya tahap 1)
+        if: inputs.mode_kerja != 'tahap1_buat_naskah'
+        run: |
+          python3 -m playwright install --with-deps chromium
+          CHROME_PATH=$(python3 -c "from playwright.sync_api import sync_playwright; p = sync_playwright().start(); print(p.chromium.executable_path); p.stop()")
+          echo "CHROME=$CHROME_PATH" >> "$GITHUB_ENV"
+
+      - name: Siapkan Naskah, TTS, Kode 3D & Rencana 20 Server
+        id: prep
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          MODE_KERJA: ${{ inputs.mode_kerja }}
+          NAMA_CERITA: ${{ inputs.nama_cerita }}
+          IDE_CERITA: ${{ inputs.ide_cerita }}
+          NASKAH: ${{ inputs.naskah }}
+          TIMESTAMP: ${{ inputs.timestamp }}
+          SUARA_TTS: ${{ inputs.suara_tts }}
+          PATH_FILE_DUB: ${{ inputs.path_file_dub }}
+          CATATAN_VISUAL: ${{ inputs.catatan_visual }}
+          MODEL_TEKS: ${{ inputs.model_teks }}
+          MODEL_TTS: "gemini-2.5-flash-preview-tts"
+          JUMLAH_SERVER: ${{ inputs.jumlah_server }}
+          MAX_REVISI: "2"
+        run: |
+          if [ "${{ inputs.resolusi }}" = "1080p (scale 1.0)" ]; then
+            export SKALA_RENDER="1.0"
+          else
+            export SKALA_RENDER="0.67"
+          fi
+          python3 scripts/auto_studio.py --stage prepare
+
+      - name: Upload Naskah & Timestamp (khusus Tahap 1)
+        if: steps.prep.outputs.should_render != 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: naskah-${{ steps.prep.outputs.story_slug }}-${{ github.run_number }}
+          path: |
+            stories/${{ steps.prep.outputs.story_slug }}/naskah_tts.txt
+            stories/${{ steps.prep.outputs.story_slug }}/script.txt
+            stories/${{ steps.prep.outputs.story_slug }}/timestamp_estimasi.srt
+
+      - name: Upload Bundle Cerita untuk 20 Server Render
+        if: steps.prep.outputs.should_render == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: bundle-cerita
+          path: |
+            stories/${{ steps.prep.outputs.story_slug }}/**
+            !stories/${{ steps.prep.outputs.story_slug }}/out/.build/**
+          retention-days: 1
+
+  # ==========================================================
+  # TAHAP 2: Render Video Paralel (hingga 20 Server Serentak)
+  # ==========================================================
+  render-chunks:
+    needs: prepare
+    if: needs.prepare.outputs.should_render == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: true
+      max-parallel: 20
+      matrix: ${{ fromJson(needs.prepare.outputs.matrix) }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Download Bundle Cerita
+        uses: actions/download-artifact@v4
+        with:
+          name: bundle-cerita
+          path: stories/${{ needs.prepare.outputs.story_slug }}
+
+      - name: Setup Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: "npm"
+
+      - name: Setup Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: "pip"
+
+      - name: Install FFmpeg, Node & Playwright (ringan tanpa Whisper/GenAI)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg
+          npm install --no-audit --no-fund
+          pip install playwright numpy
+          python3 -m playwright install --with-deps chromium
+          CHROME_PATH=$(python3 -c "from playwright.sync_api import sync_playwright; p = sync_playwright().start(); print(p.chromium.executable_path); p.stop()")
+          echo "CHROME=$CHROME_PATH" >> "$GITHUB_ENV"
+
+      - name: Render Chunk ${{ matrix.id }} (frame ${{ matrix.start }}-${{ matrix.end }})
+        run: |
+          if [ "${{ inputs.resolusi }}" = "1080p (scale 1.0)" ]; then
+            export SKALA_RENDER="1.0"
+          else
+            export SKALA_RENDER="0.67"
+          fi
+          python3 scripts/render.py "${{ needs.prepare.outputs.story_slug }}" \
+            --video "part_${{ matrix.id }}.mp4" \
+            --frames "${{ matrix.start }}-${{ matrix.end }}" \
+            --scale "$SKALA_RENDER" \
+            --no-voice --no-music --no-sfx
+
+      - name: Upload Potongan Video part-${{ matrix.id }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: part-${{ matrix.id }}
+          path: stories/${{ needs.prepare.outputs.story_slug }}/out/part_${{ matrix.id }}.mp4
+          retention-days: 1
+
+  # ==========================================================
+  # TAHAP 3: Gabung 20 Video + Mix Audio Utuh + Bersih-bersih
+  # ==========================================================
+  merge:
+    needs: [prepare, render-chunks]
+    if: needs.prepare.outputs.should_render == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Python 3.11 & FFmpeg
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install FFmpeg
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg
+
+      - name: Download Bundle Cerita
+        uses: actions/download-artifact@v4
+        with:
+          name: bundle-cerita
+          path: stories/${{ needs.prepare.outputs.story_slug }}
+
+      - name: Download Semua Potongan Video (part-*)
+        uses: actions/download-artifact@v4
+        with:
+          pattern: part-*
+          path: stories/${{ needs.prepare.outputs.story_slug }}/out/parts
+          merge-multiple: true
+
+      - name: Gabung Video & Campur Audio Utuh (Voice + Music + SFX)
+        env:
+          STORY_SLUG: ${{ needs.prepare.outputs.story_slug }}
+          PARTS_DIR: stories/${{ needs.prepare.outputs.story_slug }}/out/parts
+        run: python3 scripts/auto_studio.py --stage merge
+
+      - name: Upload Hasil Final (Video MP4, Preview, Naskah, Timestamp)
+        uses: actions/upload-artifact@v4
+        with:
+          name: hasil-${{ needs.prepare.outputs.story_slug }}-${{ github.run_number }}
+          path: |
+            stories/${{ needs.prepare.outputs.story_slug }}/out/out.mp4
+            stories/${{ needs.prepare.outputs.story_slug }}/out/video_sheet.jpg
+            stories/${{ needs.prepare.outputs.story_slug }}/out/check.json
+            stories/${{ needs.prepare.outputs.story_slug }}/naskah_tts.txt
+            stories/${{ needs.prepare.outputs.story_slug }}/script.txt
+            stories/${{ needs.prepare.outputs.story_slug }}/timestamp_final.srt
+            stories/${{ needs.prepare.outputs.story_slug }}/words.json
+            stories/${{ needs.prepare.outputs.story_slug }}/voice.wav
+            stories/${{ needs.prepare.outputs.story_slug }}/*.ts
+            stories/${{ needs.prepare.outputs.story_slug }}/suara.py
+
+      - name: Hapus Artifact Sementara (part-* & bundle-cerita)
+        uses: actions/github-script@v7
+        continue-on-error: true
+        with:
+          script: |
+            const { data } = await github.rest.actions.listWorkflowRunArtifacts({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              run_id: context.runId,
+              per_page: 100
+            });
+            for (const a of data.artifacts) {
+              if (a.name.startsWith('part-') || a.name === 'bundle-cerita') {
+                await github.rest.actions.deleteArtifact({
+                  owner: context.repo.owner,
+                  repo: context.repo.repo,
+                  artifact_id: a.id
+                });
+              }
+            }
+
+      - name: Simpan Folder Cerita ke Repo (Opsional)
+        if: inputs.simpan_ke_repo == true
+        run: |
+          git config user.name "Auto Studio Bot"
+          git config user.email "actions@github.com"
+          git add "stories/${{ needs.prepare.outputs.story_slug }}/naskah_tts.txt" \
+                  "stories/${{ needs.prepare.outputs.story_slug }}/script.txt" \
+                  "stories/${{ needs.prepare.outputs.story_slug }}/timestamp_*.srt" \
+                  "stories/${{ needs.prepare.outputs.story_slug }}/words.json" \
+                  "stories/${{ needs.prepare.outputs.story_slug }}/*.ts" \
+                  "stories/${{ needs.prepare.outputs.story_slug }}/suara.py" || true
+          git diff --cached --quiet || (git commit -m "auto: cerita ${{ needs.prepare.outputs.story_slug }}" && git push)
