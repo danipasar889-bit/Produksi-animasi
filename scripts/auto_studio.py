@@ -79,6 +79,39 @@ def read_text_or_file(val: str) -> str:
     return val.replace(" | ", "\n").replace("|", "\n").strip()
 
 
+def sanitize_script_input(text: str) -> str:
+    """Membuang kutip pembungkus luar & penanda waktu [00:00 - 00:12], sambil mempertahankan tag ekspresi."""
+    s = (text or "").strip()
+    if not s:
+        return ""
+
+    quote_pairs = [("“", "”"), ('"', '"'), ("'", "'"), ("‘", "’"), ("«", "»")]
+    changed = True
+    while changed and len(s) >= 2:
+        changed = False
+        for q_open, q_close in quote_pairs:
+            if s.startswith(q_open) and s.endswith(q_close):
+                s = s[len(q_open) : -len(q_close)].strip()
+                changed = True
+                break
+
+    ts_bracket = (
+        r"[\[\(]\s*\d{1,2}:\d{2}(?::\d{2})?(?:[.,]\d{1,3})?"
+        r"(?:\s*(?:-|–|—|-->|to|s\.d\.|sd)\s*\d{1,2}:\d{2}(?::\d{2})?(?:[.,]\d{1,3})?)?\s*[\]\)]"
+    )
+    s = re.sub(ts_bracket, "", s, flags=re.I)
+
+    ts_line = r"(?m)^\s*\d{1,2}:\d{2}(?::\d{2})?(?:\s*(?:-|–|—|-->)\s*\d{1,2}:\d{2}(?::\d{2})?)?\s*$"
+    s = re.sub(ts_line, "", s)
+
+    cleaned_lines = []
+    for line in s.splitlines():
+        line = re.sub(r"[ \t]+", " ", line).strip()
+        if line:
+            cleaned_lines.append(line)
+    return "\n".join(cleaned_lines)
+
+
 def strip_tts_tags(text: str) -> str:
     return " ".join(re.sub(r"\[[^\]]+\]", " ", text).split())
 
@@ -120,9 +153,10 @@ def auto_story_slug(raw_name: str, ai_slug: str = "", fallback_text: str = "") -
 
 
 def prep_text_for_elevenlabs(naskah_tts: str, model_id: str) -> str:
+    cleaned = sanitize_script_input(naskah_tts)
     if "v3" in model_id.lower():
-        return naskah_tts.strip()
-    txt = re.sub(r"\[(?:short\s+)?pause\]", "...", naskah_tts, flags=re.I)
+        return cleaned
+    txt = re.sub(r"\[(?:short\s+)?pause\]", "...", cleaned, flags=re.I)
     return " ".join(re.sub(r"\[[^\]]+\]", " ", txt).split())
 
 
@@ -165,22 +199,19 @@ def detect_adapter() -> dict:
     docs = _read_skill_docs_lower()
     pdir = "proyek" if (ROOT / "proyek").exists() else "stories"
 
-    # 1. Stickman 3D (Playwright + scripts/render.py)
     if (ROOT / "scripts" / "render.py").exists() and ((ROOT / "hp" / "hp.py").exists() or (ROOT / "engine").exists()):
         return {
             "engine": "stickman3d", "projects_dir": "stories",
             "needs_node": True, "needs_playwright": True, "needs_blender": False, "needs_manim": False,
         }
 
-    # 2. Remotion & Three.js + Remotion
     if '"remotion"' in pkg_txt or '"@remotion/cli"' in pkg_txt or ("remotion" in docs and "composition" in docs):
         return {
             "engine": "remotion", "projects_dir": pdir,
             "needs_node": True, "needs_playwright": False, "needs_blender": False, "needs_manim": False,
         }
 
-    # 3. Blender (bpy / .blend / blender -b)
-    has_blend = any(ROOT.glob("*.blend")) or any((ROOT / "assets").glob("*.blend")) if (ROOT / "assets").exists() else any(ROOT.glob("*.blend"))
+    has_blend = any(ROOT.glob("*.blend")) or (any((ROOT / "assets").glob("*.blend")) if (ROOT / "assets").exists() else False)
     has_bpy_script = any(
         "import bpy" in p.read_text(encoding="utf-8", errors="ignore")
         for p in (ROOT / "scripts").glob("*.py")
@@ -192,7 +223,6 @@ def detect_adapter() -> dict:
             "needs_node": bool(pkg_txt), "needs_playwright": False, "needs_blender": True, "needs_manim": False,
         }
 
-    # 4. Pure Three.js / HTML5 Canvas
     has_three_pkg = '"three"' in pkg_txt
     has_html = (ROOT / "index.html").exists()
     three_in_docs = any(k in docs for k in ("three.js", "threejs", "webglrenderer", "three.scene", "index.html", "canvas 2d"))
@@ -202,7 +232,6 @@ def detect_adapter() -> dict:
             "needs_node": bool(pkg_txt), "needs_playwright": True, "needs_blender": False, "needs_manim": False,
         }
 
-    # 5. Animasi Python (Manim / MoviePy / Pillow / Matplotlib / OpenCV / Custom Python)
     needs_manim = "manim" in req_txt or "manim" in docs
     return {
         "engine": "python", "projects_dir": pdir,
@@ -503,7 +532,7 @@ def generate_tts_elevenlabs(
 def generate_tts_gemini(
     api_key: str, genai, types, tts_model: str, naskah_tts: str, voice_name: str, style_hint: str, out_wav: Path
 ) -> None:
-    tts_prompt = f"TTS the following Indonesian transcript verbatim as audio only ({style_hint}):\n\n{naskah_tts}"
+    tts_prompt = f"TTS the following Indonesian transcript verbatim as audio only ({style_hint}):\n\n{sanitize_script_input(naskah_tts)}"
     resp, last_err = None, None
     for api_ver, use_cfg in (("v1beta", True), ("v1alpha", True), ("v1beta", False)):
         try:
@@ -667,7 +696,7 @@ PANDUAN SKILL:
 TUGAS:
 Berdasarkan ide cerita di bawah, buatlah:
 1. `slug_cerita`: Nama folder singkat 2-4 kata huruf kecil tanpa spasi pakai tanda hubung (misal: `timun-mas-sakti`).
-2. `naskah_tts`: Naskah lengkap Bahasa Indonesia natural (target WAJIB sekitar {target_dur} detik, sekitar {min_w}-{max_w} kata termasuk jeda) dilengkapi tag ekspresi/jeda dalam kurung siku bahasa Inggris, misal: [warmly], [softly], [curious], [nervous], [excited], [sigh], [chuckle], [short pause], [pause], [whispering].
+2. `naskah_tts`: Naskah lengkap Bahasa Indonesia natural (target WAJIB sekitar {target_dur} detik, sekitar {min_w}-{max_w} kata termasuk jeda) dilengkapi tag ekspresi/jeda dalam kurung siku bahasa Inggris, misal: [warmly], [softly], [curious], [nervous], [excited], [sigh], [chuckle], [short pause], [pause], [whispering]. Jangan taruh angka timestamp di dalam naskah_tts.
 3. `naskah_bersih`: Teks yang SAMA PERSIS kata per kata dengan `naskah_tts`, tetapi SEMUA tag [...] dihapus.
 4. `timestamp_srt`: Timestamp SRT standar (HH:MM:SS,mmm --> HH:MM:SS,mmm) untuk seluruh kalimat `naskah_bersih` dengan total durasi mendekati {target_dur} detik.
 5. `arahan_gaya_tts`: Instruksi singkat 1 kalimat bahasa Inggris untuk gaya baca TTS.
@@ -694,6 +723,7 @@ Kembalikan HANYA JSON valid:
     data = extract_json(resp.text)
     if not data.get("naskah_tts"):
         raise RuntimeError("Gemini tidak mengembalikan naskah_tts.")
+    data["naskah_tts"] = sanitize_script_input(data["naskah_tts"])
     data["naskah_bersih"] = strip_tts_tags(data.get("naskah_bersih") or data["naskah_tts"])
     if not data.get("timestamp_srt"):
         data["timestamp_srt"] = words_json_to_srt(estimate_words_json(data["naskah_bersih"], total_dur=target_dur))
@@ -1253,7 +1283,10 @@ def run_prepare() -> None:
     mode = env("MODE_KERJA", "full_otomatis")
     raw_nama = env("NAMA_CERITA")
     ide_cerita = env("IDE_CERITA")
-    naskah_input = read_text_or_file(env("NASKAH"))
+    raw_naskah_in = read_text_or_file(env("NASKAH"))
+    naskah_input = sanitize_script_input(raw_naskah_in)
+    if raw_naskah_in and naskah_input != raw_naskah_in:
+        print("Info: Penanda waktu (seperti [00:00 - 00:12]) dan kutip luar dibersihkan otomatis; tag ekspresi dipertahankan.", flush=True)
     raw_durasi = env("DURASI_DETIK")
     orientasi = env("ORIENTASI", "otomatis_skill")
     gaya_visual = env("GAYA_VISUAL")
