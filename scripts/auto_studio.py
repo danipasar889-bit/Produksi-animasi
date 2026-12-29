@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Pipeline paralel 20 server Universal + Anti-Kedipan-Putih Rapat + Anti-Z-Fighting + Anti-Halang-Teks."""
+"""Pipeline paralel 20 server Universal + Audio Sendiri + Audit Visual & Konstruksi 3D Lengkap."""
 
 from __future__ import annotations
 
@@ -26,7 +26,9 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 ACTIVE_MODELS: dict[str, str] = {}
 EL_BASE = "https" + "://api.elevenlabs.io/v1"
+GD_DL_BASE = "https" + "://drive.google.com/uc?export=download&id="
 LOCAL_HOST = "http" + "://127.0.0.1"
+AUDIO_EXTS = (".wav", ".mp3", ".m4a", ".ogg", ".opus", ".aac", ".flac", ".webm", ".mp4")
 
 EL_PRESET_VOICES = {
     "george": "JBFqnCBsd6RMkjVDRZzb",
@@ -164,6 +166,83 @@ def auto_story_slug(raw_name: str, ai_slug: str = "", fallback_text: str = "") -
             return s
     words = re.findall(r"[a-zA-Z0-9]+", strip_tts_tags(fallback_text))[:4]
     return slugify("-".join(words)) or f"cerita-{datetime.now().strftime('%Y%m%d-%H%M')}"
+
+
+def _git_commit_ts(path: Path) -> float:
+    try:
+        rel = path.relative_to(ROOT).as_posix()
+        r = subprocess.run(
+            ["git", "log", "-1", "--format=%ct", "--", rel],
+            cwd=str(ROOT), capture_output=True, text=True, check=False,
+        )
+        if r.returncode == 0 and r.stdout.strip().isdigit():
+            return float(r.stdout.strip())
+    except Exception:
+        pass
+    return path.stat().st_mtime
+
+
+def resolve_user_audio_file(raw_ref: str) -> tuple[Path, str, str]:
+    """Menemukan atau mengunduh file audio milik user. Mengembalikan (path_lokal, hint_nama, label_sumber)."""
+    ref = (raw_ref or "").strip()
+
+    if ref.lower().startswith(("http://", "https://")):
+        dl_url = ref
+        m_gd = re.search(r"drive\.google\.com/file/d/([A-Za-z0-9_-]+)", ref) or re.search(r"drive\.google\.com/open\?id=([A-Za-z0-9_-]+)", ref)
+        if m_gd:
+            dl_url = GD_DL_BASE + m_gd.group(1)
+        tmp_dir = ROOT / "_tmp_audio_in"
+        tmp_dir.mkdir(parents=True, exist_ok=True)
+        url_name = Path(urllib.parse.urlparse(ref).path).name
+        ext = Path(url_name).suffix.lower() if Path(url_name).suffix.lower() in AUDIO_EXTS else ".audio"
+        out_path = tmp_dir / f"user_audio{ext}"
+        print("Mengunduh file audio sendiri dari URL...", flush=True)
+        req = urllib.request.Request(dl_url, headers={"User-Agent": "Mozilla/5.0"})
+        with urllib.request.urlopen(req, timeout=180) as resp:
+            data = resp.read()
+        if not data or data[:64].lstrip().lower().startswith((b"<!doctype html", b"<html")):
+            sys.exit(
+                "GAGAL: Link audio mengembalikan halaman HTML, bukan file audio. "
+                "Pastikan link Google Drive disetel 'Siapa saja yang memiliki link' atau unggah langsung file audio ke folder input/ di repo."
+            )
+        out_path.write_bytes(data)
+        hint = Path(url_name).stem if (url_name and url_name not in ("view", "uc", "download")) else ""
+        return out_path, hint, "URL audio sendiri"
+
+    if not ref or ref.lower() == "auto":
+        cands: list[Path] = []
+        for folder_name in ("input", "audio"):
+            d = ROOT / folder_name
+            if d.exists() and d.is_dir():
+                for p in d.rglob("*"):
+                    if p.is_file() and not p.name.startswith(".") and p.suffix.lower() in AUDIO_EXTS:
+                        cands.append(p)
+        if not cands:
+            sys.exit(
+                "GAGAL: Mode audio sendiri aktif, tapi tidak ditemukan file audio di folder input/ (format didukung: "
+                + ", ".join(AUDIO_EXTS)
+                + "). Unggah file audio ke folder input/ di repo terlebih dahulu."
+            )
+        cands.sort(key=lambda p: (_git_commit_ts(p), p.name), reverse=True)
+        chosen = cands[0]
+        rel = chosen.relative_to(ROOT).as_posix()
+        print(f"Auto-deteksi file audio terbaru di repo: {rel}", flush=True)
+        return chosen, chosen.stem, f"Audio sendiri ({rel})"
+
+    if ref.startswith("file:"):
+        ref = ref[5:].strip()
+    candidates = [ROOT / ref, ROOT / "input" / ref, ROOT / "audio" / ref]
+    for cand in candidates:
+        if cand.exists() and cand.is_file():
+            rel = cand.relative_to(ROOT).as_posix()
+            print(f"Memakai file audio sendiri: {rel}", flush=True)
+            return cand, cand.stem, f"Audio sendiri ({rel})"
+
+    avail: list[str] = []
+    if (ROOT / "input").exists():
+        avail = [p.relative_to(ROOT).as_posix() for p in sorted((ROOT / "input").rglob("*")) if p.is_file() and p.suffix.lower() in AUDIO_EXTS]
+    hint_avail = f" File audio yang ada di input/: {', '.join(avail)}" if avail else " Folder input/ belum berisi file audio."
+    sys.exit(f"GAGAL: File audio '{ref}' tidak ditemukan di repo.{hint_avail}")
 
 
 def prep_text_for_elevenlabs(naskah_tts: str, model_id: str) -> str:
@@ -614,17 +693,21 @@ def align_words_with_audio(wav_path: Path, clean_script: str = "") -> dict:
     try:
         from faster_whisper import WhisperModel
 
-        print("Menyelaraskan timestamp per kata otomatis dengan faster-whisper...", flush=True)
+        print("Menyalin & menyelaraskan timestamp per kata dari audio dengan faster-whisper...", flush=True)
         model = WhisperModel("small", device="cpu", compute_type="int8")
-        segs, _ = model.transcribe(str(wav_path), language="id", word_timestamps=True, vad_filter=True)
-        asr_words = [
-            {"w": w.word.strip(), "s": float(w.start), "e": float(w.end)}
-            for seg in segs for w in (seg.words or []) if w.word.strip()
-        ]
+        asr_words: list[dict] = []
+        for use_vad in (True, False):
+            segs, _ = model.transcribe(str(wav_path), language="id", word_timestamps=True, vad_filter=use_vad)
+            asr_words = [
+                {"w": w.word.strip(), "s": float(w.start), "e": float(w.end)}
+                for seg in segs for w in (seg.words or []) if w.word.strip()
+            ]
+            if asr_words:
+                break
         if not asr_words:
-            raise RuntimeError("Whisper tidak mendeteksi kata.")
+            raise RuntimeError("Whisper tidak mendeteksi ucapan kata di file audio.")
         if clean_script.strip():
-            return map_tokens_to_script(asr_words, clean_script.strip(), dur, source_tag="whisper")
+            return map_tokens_to_script(asr_words, clean_script.strip(), dur, source_tag="whisper-align")
         return {
             "script": " ".join(x["w"] for x in asr_words),
             "words": [
@@ -632,18 +715,19 @@ def align_words_with_audio(wav_path: Path, clean_script: str = "") -> dict:
                 for x in asr_words
             ],
             "end": round(max(dur, asr_words[-1]["e"]), 3),
-            "dari": "whisper-auto",
+            "dari": "whisper-audio-sendiri",
         }
     except Exception as exc:
         print(f"Peringatan Whisper gagal ({exc}), pakai estimasi proporsional otomatis.", flush=True)
         if not clean_script.strip():
-            raise RuntimeError("Gagal menyalin audio dengan Whisper dan naskah kosong.") from exc
+            raise RuntimeError("Gagal menyalin teks dari file audio (pastikan audio berisi suara jelas atau isi kolom naskah opsional).") from exc
         return estimate_words_json(clean_script.strip(), total_dur=dur)
 
 
 def extract_engine_exports() -> str:
     """Membaca daftar export asli dari engine/*.ts dan src/*.ts agar AI tidak menebak nama import."""
     lines: list[str] = []
+    rain_files: list[str] = []
     for folder, alias in (("engine", "@engine"), ("src", "src")):
         d = ROOT / folder
         if not d.exists() or not d.is_dir():
@@ -651,13 +735,18 @@ def extract_engine_exports() -> str:
         for p in sorted(d.rglob("*.ts")) + sorted(d.rglob("*.tsx")):
             rel_no_ext = p.relative_to(d).with_suffix("").as_posix()
             mod_name = f"{alias}/{rel_no_ext}"
+            txt = p.read_text(encoding="utf-8", errors="ignore")
+            if folder == "engine" and re.search(r"\b(hujan|rain|cuaca|weather)\b", txt, re.I):
+                rain_files.append(p.relative_to(ROOT).as_posix())
             sigs = [
                 ln.strip()[:150]
-                for ln in p.read_text(encoding="utf-8", errors="ignore").splitlines()
+                for ln in txt.splitlines()
                 if ln.strip().startswith("export ")
             ]
             if sigs:
                 lines.append(f"[{mod_name}]\n  " + "\n  ".join(sigs[:25]))
+    if rain_files:
+        print(f"Info: Kode hujan/cuaca bawaan terdeteksi di engine: {', '.join(rain_files)}", flush=True)
     return "\n".join(lines)[:20000]
 
 
@@ -809,23 +898,31 @@ Kembalikan HANYA JSON valid:
 
 def build_anti_bug_visual_rules(voice_end: float) -> str:
     return (
-        "ATURAN WAJIB KUALITAS VISUAL (PATUHI 100% — AKAN DIAUDIT OTOMATIS):\n"
+        "ATURAN WAJIB KUALITAS VISUAL & KONSTRUKSI 3D (PATUHI 100% — AKAN DIAUDIT OTOMATIS):\n"
         f"1. CAKUPAN DURASI PENUH: Adegan/shot WAJIB terisi terus-menerus dari detik 0 sampai t={voice_end:.2f} detik (awal, tengah, hingga penutup). DILARANG berhenti sebelum audio selesai.\n"
         "2. ANTI KEDIPAN / LAYAR PUTIH & OVEREXPOSED:\n"
         "   - DILARANG membuat efek transisi kilat putih (white flash), fade-to-white, bloom/emissive memenuhi layar, atau menaruh mesh awan/kabut putih melintas dekat lensa kamera saat perpindahan dunia/shot. Gunakan hard cut bersih atau gerakan kamera mulus.\n"
-        "   - JANGAN menumpuk lampu terang berlebih yang membakar scene menjadi putih. Jarak Fog/FogExp2 tidak boleh dekat kamera dan dilarang memakai fog putih rapat (gunakan near >= 18, far >= 60 atau warna sesuai suasana gelap/senja).\n"
-        "   - PASTIKAN setiap koordinat kamera & target lookAt berada DI DALAM area dunia yang dibangun dengan jarak aman dari dinding/langit-langit (jangan pernah menembus tembok putih atau mengarah ke ruang kosong).\n"
-        "3. ANTI Z-FIGHTING (AIR PANTAI / LANTAI / GENANGAN TIDAK BOLEH BERKEDIP HILANG-MUNCUL):\n"
-        "   - Setiap bidang datar bertumpuk (pasir vs air laut, jalan vs marka, lantai vs karpet/genangan) WAJIB memiliki selisih tinggi `y` minimal 0.12–0.20 unit, ATAU dipisahkan posisinya pada sumbu Z/X agar tidak pernah saling menembus.\n"
-        "   - Khusus adegan pantai/laut: pisahkan zona daratan pasir kering (misal z >= 0, y = 0.0) dan zona air laut di belakang garis pantai (z < -0.5, y = -0.22). Amplitudo animasi ombak `sin(t)` maksimal ±0.04 agar permukaan air TIDAK PERNAH menembus/menutupi lantai pasir tempat karakter berdiri.\n"
-        "   - Karakter pantai wajib berdiri di atas daratan pasir (bukan di atas air). Adegan luar angkasa wajib melayang tanpa lantai datar di bawah kaki. Kurangi kilap/pantulan lantai basah (roughness >= 0.45) agar pantulan teks tidak mengganggu area subtitle di bagian bawah layar.\n"
-        "4. ANTI HALANG TEKS (OCCLUSION) & FRAMING KARAKTER UTUH:\n"
-        "   - Semua papan nama lokasi, papan harga/promo, dan layar monitor penting WAJIB diposisikan LEBIH TINGGI dari kepala karakter (tepi bawah papan minimal +0.4 unit di atas puncak kepala karakter) atau digeser terpisah ke kiri/kanan agar karakter TIDAK PERNAH menutupi huruf/angka penting.\n"
-        "   - Sumbu pandang antara kamera dan papan teks WAJIB 100% kosong: DILARANG menempatkan bola lampu gantung, kabel, pohon, atau partikel di depan papan teks.\n"
-        "   - Pastikan karakter utama tetap UTUH di dalam frame (tidak terpotong separuh badan di tepi kiri/kanan saat kamera zoom atau panning).\n"
-        "5. ANTI TEKS TERBALIK / CERMIN DI DALAM 3D:\n"
-        "   - Semua mesh teks (`CanvasTexture`) WAJIB memakai `side: THREE.FrontSide` (JANGAN `THREE.DoubleSide`) dengan panel belakang padat, sisi depan lokal (`+Z`) menghadap langsung ke kamera.\n"
-        "   - DILARANG memakai `texture.flipY = false`, skala negatif (`scale.x < 0` / `scale.y < 0`), `texture.repeat.x < 0`, atau `ctx.scale(-1, 1)` pada objek/canvas yang berisi teks."
+        "   - JANGAN menumpuk lampu terang berlebih. Jauhkan setiap PointLight minimal 0.8 unit dari permukaan dinding agar tidak memunculkan bulatan silau tajam di tembok. Dilarang memakai fog putih rapat (near >= 18, far >= 60).\n"
+        "   - PASTIKAN koordinat kamera & target lookAt berada DI DALAM area dunia yang dibangun dengan jarak aman dari dinding/langit-langit.\n"
+        "3. ANTI ATAP HILANG & ANTI VOID BAWAH LANTAI (WAJIB UNTUK SEMUA RUMAH/RUANGAN):\n"
+        "   - SEMUA bangunan & ruangan interior (kamar, rumah, warung, kantor, ruang rapat) WAJIB memiliki plafon/atap tertutup rapat memakai `BoxGeometry` tebal (atau `PlaneGeometry` dengan `side: THREE.DoubleSide`) yang menjorok melewati dinding sehingga langit TIDAK PERNAH bocor terlihat di atas tembok pada rasio potret 9:16.\n"
+        "   - Lantai/tanah WAJIB sangat lebar (minimal 24x24 unit atau dilengkapi pondasi/dinding pembatas di sekelilingnya) dan kamera DILARANG mundur melewati tepi lantai. Ruang kosong/void biru di bawah ujung lantai TIDAK BOLEH PERNAH terlihat di frame mana pun!\n"
+        "4. ANTI TEKSTUR BERGARIS / BARCODE (UV WRAPPING WAJIB):\n"
+        "   - Setiap tekstur pada tanah, jalan, lantai kayu, tembok, atau atap yang memakai `.repeat.set(...)` WAJIB menyetel `tex.wrapS = THREE.RepeatWrapping` dan `tex.wrapT = THREE.RepeatWrapping`!\n"
+        "   - Atur angka `repeat.set(lebar / 2, panjang / 2)` secara proporsional terhadap dimensi mesh agar tekstur tidak tertarik memanjang menjadi garis-garis barcode.\n"
+        "5. HUJAN WAJIB MENYENTUH TANAH (`y = 0.0`) + WAJIB ADA PERCIKAN AIR:\n"
+        "   - Jika adegan hujan, seluruh tetes/garis hujan WAJIB jatuh penuh dari `y = 10` sampai `y = 0.0` (menyentuh tanah/jalanan dan atap bangunan) sebelum di-reset ke atas — DILARANG keras mereset/menghilangkan tetes hujan di tengah udara (`y > 0.5`).\n"
+        "   - WAJIB tambahkan efek percikan hujan (splash): cincin riak membesar-memudar (`RingGeometry`) dan/atau partikel percik putih kecil yang muncul berkala tepat di permukaan tanah (`y = 0.03`) dan di atas atap. Jika efek hujan bawaan engine berhenti di tengah udara atau tanpa percikan, buat sistem hujan penuh + percikan langsung di `dunia.ts`.\n"
+        "6. ANTI Z-FIGHTING (AIR PANTAI / LANTAI / GENANGAN TIDAK BOLEH BERKEDIP):\n"
+        "   - Bidang datar bertumpuk (pasir vs laut, lantai vs genangan/karpet) WAJIB berselisih tinggi `y` minimal 0.12–0.20 unit atau terpisah pada sumbu Z/X. Di pantai, karakter wajib berdiri di daratan pasir (`y = 0.0`) dengan air laut terpisah (`y = -0.22`, amplitudo ombak max ±0.04). Kurangi pantulan lantai (`roughness >= 0.45`) agar tidak menabrak subtitle.\n"
+        "7. KONSISTENSI KARAKTER, ANTI CLIPPING & PROPS RAPI:\n"
+        "   - Jika naskah/audio menyebut karakter sedang tidur/terbaring (misal 'ibu tertidur'), karakter tersebut WAJIB benar-benar dimunculkan di adegan itu, terbaring jelas di ATAS permukaan kasur (kepala di atas bantal terlihat jelas, selimut hanya menutup tubuh bagian bawah — DILARANG menampilkan kasur kosong atau tubuh tenggelam di dalam balok kasur).\n"
+        "   - DILARANG karakter menembus (clipping) meja warung, bangku, atau dinding: karakter di balik meja harus berdiri di belakang meja (bukan menembus papan meja) dan karakter duduk harus pas di atas bangku.\n"
+        "   - DILARANG menaruh bata/papan/properti melayang miring secara acak; semua properti harus menapak wajar di tanah/meja.\n"
+        "8. ANTI HALANG TEKS, ANTI PAPAN TERPOTONG & ANTI TEKS TERBALIK:\n"
+        "   - Papan nama/harga/monitor penting WAJIB diposisikan LEBIH TINGGI dari kepala karakter (+0.4 unit di atas kepala) atau terpisah ke samping tanpa lampu/properti di depannya, dan WAJIB muat UTUH di dalam frame 9:16 (tidak terpotong tepi kiri/kanan seperti 'WARU').\n"
+        "   - Karakter utama tetap UTUH di dalam frame (tidak terpotong separuh badan).\n"
+        "   - Semua mesh teks (`CanvasTexture`) WAJIB pakai `side: THREE.FrontSide` + panel belakang padat, menghadap `+Z` ke kamera; DILARANG `.flipY = false`, skala negatif, atau `ctx.scale(-1, 1)`."
     )
 
 
@@ -890,7 +987,7 @@ SPESIFIKASI RENDER:
 - Gaya Visual: {gaya_visual or "(ikuti panduan SKILL.md)"}
 - Catatan Visual: {visual_note or "(bebas, buat sinematik, padat detail, dan sesuai cerita)"}
 
-WORDS.JSON FINAL (sinkron dengan dubbing):
+WORDS.JSON FINAL (sinkron dengan audio dubbing):
 {json.dumps(words_data, ensure_ascii=False, indent=1)}
 
 {anti_bug_rules}
@@ -982,14 +1079,13 @@ def fix_story_code(
         if p.exists():
             current_files[rel] = p.read_text(encoding="utf-8", errors="ignore")
 
-    prompt = f"""Kode animasi di bawah gagal saat validasi/build atau terdeteksi MASALAH VISUAL (KEDIPAN LAYAR PUTIH / OVEREXPOSED / Z-FIGHTING / TEKS TERBALIK).
-Perbaiki SEMUA error dan masalah visual berikut secara tuntas:
+    prompt = f"""Kode animasi di bawah gagal saat validasi/build atau terdeteksi MASALAH VISUAL / KONSTRUKSI 3D.
+Perbaiki SEMUA error dan masalah berikut secara tuntas:
 - Jika ada error import/properti: ikuti persis EXPORT ASLI MODUL ENGINE.
-- Jika terdeteksi KEDIPAN/LAYAR PUTIH pada detik/frame tertentu (termasuk saat transisi antar dunia):
-  1. Hapus segala efek flash putih, fade-to-white, kabut putih rapat, atau awan putih yang menghalangi kamera di sekitar detik tersebut!
-  2. Cek shot pada detik tersebut di `story.ts` dan lokasi panggungnya di `dunia.ts`: pastikan koordinat kamera dan `lookAt` berada DI DALAM ruangan/area panggung (tidak menembus tembok putih atau keluar batas dunia), dan turunkan intensitas cahaya bila overexposed.
-  3. Jika durasi adegan lebih pendek dari `words.json` (`end={words_data.get('end')}s`), lengkapi shot sampai menutup seluruh durasi audio.
-- Sekaligus pastikan: bidang air/pasir/lantai punya jarak `y` >= 0.15 unit (anti z-fighting), papan teks berada di atas kepala karakter tanpa tertutup lampu/karakter, dan tidak ada `.flipY = false` atau `ctx.scale(-1, ...)` pada teks.
+- Jika terdeteksi KEDIPAN/LAYAR PUTIH pada detik/frame tertentu: hapus segala efek flash putih, fade-to-white, kabut putih rapat, atau awan putih yang menghalangi kamera; pastikan koordinat kamera dan `lookAt` berada DI DALAM panggung serta intensitas lampu wajar.
+- Jika terdeteksi `.repeat.set(...)` tanpa `THREE.RepeatWrapping`: WAJIB tambahkan `tex.wrapS = tex.wrapT = THREE.RepeatWrapping` pada semua tekstur yang diulang agar tanah/lantai tidak bergaris-garis seperti barcode.
+- Jika durasi adegan lebih pendek dari `words.json` (`end={words_data.get('end')}s`): lengkapi shot sampai menutup seluruh durasi audio.
+- Sekaligus pastikan: semua ruangan interior punya plafon/atap tertutup rapat (langit tidak bocor), lantai luas tanpa void biru di bawahnya, hujan jatuh sampai tanah `y = 0.0` + percikan air di `y = 0.03`, karakter tidur terlihat jelas di atas kasur, tidak ada clipping meja/kursi, papan teks utuh di dalam frame & di atas kepala karakter, serta tidak ada `.flipY = false` atau `ctx.scale(-1, ...)` pada teks.
 
 EXPORT ASLI MODUL ENGINE:
 {exports_summary[:18000]}
@@ -1020,13 +1116,12 @@ Kembalikan HANYA JSON valid berisi seluruh file lengkap yang diperbaiki:
     return parsed.get("files") if isinstance(parsed.get("files"), dict) else parsed
 
 
-# --- Detektor Anti-Kedipan-Putih, Anti-Z-Fighting & Anti-Teks-Terbalik (FFmpeg + NumPy) ---
+# --- Detektor Anti-Kedipan-Putih, Anti-Barcode-UV & Anti-Teks-Terbalik (FFmpeg + NumPy) ---
 
 def _eval_rgb_frame_blank(raw_bytes: bytes, w: int, h: int, tag: str = "") -> tuple[bool, str]:
     import numpy as np
 
     arr = np.frombuffer(raw_bytes, dtype=np.uint8).reshape((h, w, 3)).astype(np.float32)
-    # Potong pinggir 10% (vignette) dan area subtitle bawah 38% agar fokus pada visual utama
     y0, y1 = int(h * 0.10), int(h * 0.62)
     x0, x1 = int(w * 0.10), int(w * 0.90)
     crop = arr[y0:y1, x0:x1, :]
@@ -1097,6 +1192,11 @@ def check_visual_code_lint(story_dir: Path, sync_paths: list[str]) -> list[str]:
                 issues.append(f"{p.name}: ditemukan `.flipY = false` bersama CanvasTexture/fillText (membuat teks terbalik vertikal).")
             if re.search(r"\.scale\(\s*-\s*1\s*,", txt):
                 issues.append(f"{p.name}: ditemukan `ctx.scale(-1, ...)` bersama teks canvas (membuat teks terbalik cermin).")
+        if re.search(r"\.repeat\.(?:set|x|y)\b", txt) and "RepeatWrapping" not in txt:
+            issues.append(
+                f"{p.name}: ditemukan `.repeat.set(...)` / `.repeat.x|y` TANPA `THREE.RepeatWrapping` "
+                "(menyebabkan tekstur tanah/lantai bergaris-garis seperti barcode). Wajib set `wrapS = wrapT = THREE.RepeatWrapping`!"
+            )
         if re.search(r"new\s+THREE\.FogExp2\s*\(\s*(?:0xffffff|['\"]#fff(?:fff)?['\"])\s*,\s*0?\.[1-9]", txt, re.I):
             issues.append(f"{p.name}: ditemukan `FogExp2` putih pekat yang menyebabkan layar berkedip/tertutup putih.")
         m_fog = re.search(r"new\s+THREE\.Fog\s*\(\s*(?:0xffffff|['\"]#fff(?:fff)?['\"])\s*,\s*([0-9.]+)\s*,\s*([0-9.]+)\s*\)", txt, re.I)
@@ -1106,7 +1206,6 @@ def check_visual_code_lint(story_dir: Path, sync_paths: list[str]) -> list[str]:
 
 
 def collect_stickman_sample_frames(info: dict, tf: int, r_fps: float) -> list[tuple[int, str]]:
-    """Menyusun hingga 16 titik pemeriksaan rapat: 12 titik merata + titik perpindahan antar-shot."""
     points: list[tuple[int, str]] = []
     seen_buckets: set[int] = set()
 
@@ -1117,7 +1216,6 @@ def collect_stickman_sample_frames(info: dict, tf: int, r_fps: float) -> list[tu
             seen_buckets.add(bucket)
             points.append((clamped, label))
 
-    # 1. Titik perpindahan shot dari metadata engine (jika tersedia)
     shots = info.get("shots") if isinstance(info, dict) else None
     if isinstance(shots, list) and len(shots) > 1:
         acc_t = 0.0
@@ -1138,7 +1236,6 @@ def collect_stickman_sample_frames(info: dict, tf: int, r_fps: float) -> list[tu
             for ct in cut_times[::step][:5]:
                 add_pt(int(ct * r_fps), f"transisi {ct:.1f}s")
 
-    # 2. 12 titik merata dari awal (2%) sampai penutup (96%)
     for pct in (0.02, 0.10, 0.18, 0.27, 0.36, 0.45, 0.52, 0.61, 0.70, 0.79, 0.88, 0.96):
         add_pt(int(tf * pct), f"titik {int(pct * 100)}%")
 
@@ -1147,7 +1244,6 @@ def collect_stickman_sample_frames(info: dict, tf: int, r_fps: float) -> list[tu
 
 
 def scan_generated_stills(outdir: Path) -> list[str]:
-    """Memeriksa semua gambar still per-shot (bukan contact sheet) jika dihasilkan oleh --stills."""
     issues: list[str] = []
     candidates: list[Path] = []
     for sub in (outdir, outdir / "stills"):
@@ -1205,7 +1301,6 @@ class _QuietHandler(http.server.SimpleHTTPRequestHandler):
 def validate_threejs_samples(
     story_dir: Path, fps: float, total_frames: int, width: int, height: int
 ) -> tuple[int, str]:
-    """Cek 10 titik sepanjang durasi Three.js dalam satu sesi Playwright agar cepat & akurat."""
     from playwright.sync_api import sync_playwright
 
     html_file = story_dir / "index.html"
@@ -1395,7 +1490,6 @@ def run_validation(
     outdir.mkdir(parents=True, exist_ok=True)
     voice_end = float(words_data.get("end") or 10.0)
 
-    # 1. Lint statis anti-teks-terbalik & anti-fog-putih-rapat
     lint_issues = check_visual_code_lint(story_dir, sync_paths)
     if lint_issues:
         return 1, "TERDETEKSI MASALAH KODE VISUAL:\n" + "\n".join(lint_issues)
@@ -1507,7 +1601,7 @@ def run_validation(
 def export_render_plan(
     adapter: dict, story_dir: Path, scale: float, max_servers: int, check_status: str,
     width: int, height: int, fps_input: int, total_frames_est: int, duration_est: float,
-    words_data: dict, sync_paths: list[str], props_path: Path | None
+    words_data: dict, sync_paths: list[str], props_path: Path | None, audio_source_label: str = "-"
 ) -> dict:
     engine = adapter["engine"]
     outdir = story_dir / "out"
@@ -1550,6 +1644,7 @@ def export_render_plan(
         "scale": scale,
         "has_sfx": has_sfx,
         "check_status": check_status,
+        "audio_source": audio_source_label,
         "sync_files": sync_paths,
         "custom_render_cmd": adapter.get("render_chunk_cmd", ""),
         "chunks": chunks,
@@ -1610,7 +1705,8 @@ def run_prepare() -> None:
     el_voice = env("ELEVENLABS_VOICE", "JBFqnCBsd6RMkjVDRZzb")
     el_model = env("ELEVENLABS_MODEL", "eleven_multilingual_v2")
     mode_validasi = env("MODE_VALIDASI", "cepat").lower()
-    mode = env("MODE_KERJA", "full_otomatis")
+    mode = env("MODE_KERJA", "full_otomatis").lower()
+    file_audio_in = env("FILE_AUDIO") or env("PATH_FILE_DUB")
     raw_nama = env("NAMA_CERITA")
     ide_cerita = env("IDE_CERITA")
     raw_naskah_in = read_text_or_file(env("NASKAH"))
@@ -1622,7 +1718,6 @@ def run_prepare() -> None:
     gaya_visual = env("GAYA_VISUAL")
     fps_input = int(adapter.get("fps") or env("FPS", "30") or "30")
     suara_tts = env("SUARA_TTS", "Charon")
-    path_file_dub = env("PATH_FILE_DUB")
     catatan_visual = env("CATATAN_VISUAL")
     text_model = env("MODEL_TEKS", "gemini-helium")
     tts_model = env("MODEL_TTS", "gemini-2.5-flash-preview-tts")
@@ -1634,20 +1729,33 @@ def run_prepare() -> None:
     style_hint = "Warm, clear, expressive Indonesian storytelling"
     naskah_tts, naskah_bersih, timestamp_srt, ai_slug = "", "", "", ""
     target_dur: int | None = None
+    audio_source_label = "-"
 
-    if mode == "tahap2_render_dub":
-        dub_src = ROOT / path_file_dub
-        if not path_file_dub or not dub_src.exists():
-            sys.exit(f"GAGAL: File dub tidak ditemukan di repo: {path_file_dub}")
-        story_name = auto_story_slug(raw_nama, "", naskah_input or dub_src.stem)
+    use_custom_audio = (mode in ("pakai_audio_sendiri", "tahap2_render_dub")) or (mode != "tahap1_buat_naskah" and bool(file_audio_in))
+
+    if use_custom_audio:
+        print("Mode Audio Sendiri aktif: AI penulis naskah & mesin TTS dilewati otomatis.", flush=True)
+        audio_src, name_hint, audio_source_label = resolve_user_audio_file(file_audio_in)
+        tmp_wav = ROOT / "_tmp_user_voice.wav"
+        run_cmd([
+            "ffmpeg", "-y", "-v", "error", "-i", str(audio_src), "-vn",
+            "-af", "loudnorm=I=-16:TP=-1.5:LRA=11", "-ar", "48000", "-ac", "2", "-c:a", "pcm_s16le", str(tmp_wav),
+        ])
+        print(f"Audio sendiri siap dipakai ({audio_duration(tmp_wav):.2f}s).", flush=True)
+
+        optional_clean_ref = strip_tts_tags(naskah_input) if naskah_input else ""
+        words_data = align_words_with_audio(tmp_wav, optional_clean_ref)
+        naskah_bersih = words_data["script"]
+        naskah_tts = naskah_bersih
+
+        story_name = auto_story_slug(raw_nama, name_hint, naskah_bersih)
         story_dir = ROOT / projects_base / story_name
         story_dir.mkdir(parents=True, exist_ok=True)
+        shutil.move(str(tmp_wav), str(story_dir / "voice.wav"))
+        shutil.rmtree(ROOT / "_tmp_audio_in", ignore_errors=True)
         set_github_output("story_slug", story_name)
         set_github_output("project_dir", story_dir.relative_to(ROOT).as_posix())
-        run_cmd(["ffmpeg", "-y", "-v", "error", "-i", str(dub_src), "-ar", "48000", "-ac", "2", "-c:a", "pcm_s16le", str(story_dir / "voice.wav")])
-        words_data = align_words_with_audio(story_dir / "voice.wav", strip_tts_tags(naskah_input) if naskah_input else "")
-        naskah_bersih = words_data["script"]
-        naskah_tts = naskah_input or naskah_bersih
+        print(f"Nama proyek aktif: {story_name} ({story_dir.relative_to(ROOT).as_posix()})", flush=True)
     else:
         if naskah_input:
             if raw_durasi:
@@ -1662,13 +1770,13 @@ def run_prepare() -> None:
         elif ide_cerita:
             target_dur = parse_duration_seconds(raw_durasi)
             if not target_dur:
-                sys.exit("GAGAL: Karena memakai ide_cerita tanpa naskah sendiri, kolom durasi WAJIB diisi (cth: 30, 60, atau 120).")
+                sys.exit("GAGAL: Karena memakai ide_cerita tanpa naskah/audio sendiri, kolom durasi WAJIB diisi (cth: 30, 60, atau 120).")
             print(f"Target durasi ide cerita: {target_dur} detik", flush=True)
             gen = generate_script_and_timestamp(client, types, text_model, ide_cerita, catatan_visual, target_dur, orientasi, gaya_visual)
             ai_slug, naskah_tts, naskah_bersih, timestamp_srt = gen.get("slug_cerita", ""), gen["naskah_tts"], gen["naskah_bersih"], gen["timestamp_srt"]
             style_hint = gen.get("arahan_gaya_tts") or style_hint
         else:
-            sys.exit("GAGAL: Isi minimal ide_cerita (+ kolom durasi) atau naskah.")
+            sys.exit("GAGAL: Isi file_audio (atau pilih mode pakai_audio_sendiri), atau isi naskah, atau isi ide_cerita (+ durasi).")
 
         story_name = auto_story_slug(raw_nama, ai_slug, ide_cerita or naskah_bersih)
         story_dir = ROOT / projects_base / story_name
@@ -1704,14 +1812,17 @@ def run_prepare() -> None:
         if use_el:
             try:
                 words_data = generate_tts_elevenlabs(el_api_key, el_voice, el_model, naskah_tts, naskah_bersih, story_dir / "voice.wav")
+                audio_source_label = f"ElevenLabs ({el_model} / {el_voice})"
             except Exception as exc:
                 if mesin_tts == "elevenlabs_fallback_gemini":
                     print(f"ElevenLabs gagal ({exc}). Beralih otomatis ke Gemini TTS...", flush=True)
                     generate_tts_gemini(api_key, genai, types, tts_model, naskah_tts, suara_tts, style_hint, story_dir / "voice.wav")
+                    audio_source_label = f"Gemini TTS ({suara_tts})"
                 else:
                     raise
         else:
             generate_tts_gemini(api_key, genai, types, tts_model, naskah_tts, suara_tts, style_hint, story_dir / "voice.wav")
+            audio_source_label = f"Gemini TTS ({suara_tts})"
 
         if words_data is None:
             words_data = align_words_with_audio(story_dir / "voice.wav", naskah_bersih)
@@ -1744,12 +1855,12 @@ def run_prepare() -> None:
 
     check_status, last_check_log = "BELUM DICEK", ""
     for attempt in range(max_revisi + 1):
-        print(f"=== Validasi + Audit Visual Rapat [{engine}/{mode_validasi}] (Percobaan {attempt + 1}/{max_revisi + 1}) ===", flush=True)
+        print(f"=== Validasi + Audit Visual & UV [{engine}/{mode_validasi}] (Percobaan {attempt + 1}/{max_revisi + 1}) ===", flush=True)
         rc, last_check_log = run_validation(
             adapter, story_name, story_dir, sync_paths, mode_validasi, props_path, fps_input, width, height, total_frames_est, words_data
         )
         if rc == 0:
-            check_status = f"PASS + Audit Visual Rapat OK ({mode_validasi})"
+            check_status = f"PASS + Audit Visual & UV OK ({mode_validasi})"
             break
         check_status = f"WARN (code {rc})"
         if attempt < max_revisi:
@@ -1773,7 +1884,7 @@ def run_prepare() -> None:
     snapshot_sync_files(story_dir, sync_paths)
     plan = export_render_plan(
         adapter, story_dir, scale, jumlah_server, check_status,
-        width, height, fps_input, total_frames_est, dur_est, words_data, sync_paths, props_path
+        width, height, fps_input, total_frames_est, dur_est, words_data, sync_paths, props_path, audio_source_label
     )
     set_github_output("should_render", "true")
     set_github_output("matrix", json.dumps({"include": plan["chunks"]}))
@@ -1907,14 +2018,15 @@ def run_merge() -> None:
     write_summary([
         f"## Render Paralel Selesai: `{story_name}`",
         f"- **Mesin Terdeteksi:** `{engine}`",
+        f"- **Sumber Audio:** `{plan.get('audio_source', '-')}`",
         f"- **Server Paralel:** {len(part_files)} runner",
         f"- **Total Frame:** {plan['total_frames']} frame ({duration:.2f} detik @ {plan['fps']} fps)",
         f"- **Sinkronisasi Suara:** `{words_src}`",
         f"- **Validasi & Audit Visual:** {plan.get('check_status', '-')}",
         f"- **Video Final:** `{story_name}.mp4` langsung tersedia di **GitHub Releases** (tanpa ZIP)",
         "",
-        "### Naskah Bertag (TTS)", "```text", naskah_tts, "```",
-        "### Timestamp Final (Sinkron dengan Dubbing)", "```srt", final_srt, "```",
+        "### Transkrip / Naskah", "```text", naskah_tts, "```",
+        "### Timestamp Final (Sinkron dengan Audio)", "```srt", final_srt, "```",
     ])
     print(f"MERGE SELESAI: {out_mp4}", flush=True)
 
