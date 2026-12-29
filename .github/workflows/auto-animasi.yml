@@ -10,25 +10,67 @@ on:
         type: choice
         options:
           - full_otomatis
+          - pakai_audio_sendiri
           - tahap1_buat_naskah
-          - tahap2_render_dub
-      nama_cerita:
-        description: "Nama folder proyek (opsional — kosongkan agar otomatis dibuat AI)"
-        required: false
-        type: string
-      ide_cerita:
-        description: "Isi ide cerita (WAJIB isi kolom durasi di bawah jika tanpa naskah)"
-        required: false
-        type: string
-      naskah:
-        description: "Isi jika punya naskah sendiri (kolom durasi kosongkan/diabaikan; pisah baris dgn | atau file:input/naskah.txt)"
-        required: false
-        type: string
-      durasi:
-        description: "WAJIB diisi dalam detik (cth: 30, 60, 120) jika pakai ide_cerita saja; kosongkan jika pakai naskah sendiri"
+      file_audio:
+        description: "Audio sendiri: kosongkan/auto (ambil terbaru di folder input/), nama file (cth: input/dub.mp3), atau link download"
         required: false
         default: ""
         type: string
+      nama_cerita:
+        description: "Nama folder proyek (opsional — kosongkan agar otomatis dari nama file audio / AI)"
+        required: false
+        type: string
+      ide_cerita:
+        description: "Khusus full_otomatis/tahap1: isi ide cerita (+ WAJIB isi durasi). Abaikan jika pakai audio sendiri"
+        required: false
+        type: string
+      naskah:
+        description: "Opsional: naskah sendiri (saat pakai audio sendiri, hanya untuk mengunci ejaan subtitle; TTS tetap dilewati)"
+        required: false
+        type: string
+      durasi:
+        description: "Khusus ide_cerita: target durasi detik (cth: 30, 60, 120). Diabaikan saat pakai audio/naskah sendiri"
+        required: false
+        default: ""
+        type: string
+      mesin_tts:
+        description: "Mesin TTS (otomatis dilewati jika pakai audio sendiri)"
+        required: true
+        default: "elevenlabs_fallback_gemini"
+        type: choice
+        options:
+          - elevenlabs_fallback_gemini
+          - elevenlabs
+          - gemini_tts
+      elevenlabs_voice:
+        description: "Nama suara / Voice ID ElevenLabs (dilewati jika pakai audio sendiri)"
+        required: false
+        default: "George"
+        type: string
+      elevenlabs_model:
+        description: "Model ElevenLabs TTS"
+        required: true
+        default: "eleven_multilingual_v2"
+        type: choice
+        options:
+          - eleven_multilingual_v2
+          - eleven_flash_v2_5
+          - eleven_v3
+      suara_tts:
+        description: "Suara Gemini TTS (dilewati jika pakai audio sendiri)"
+        required: true
+        default: "Charon"
+        type: choice
+        options:
+          - Charon
+          - Enceladus
+          - Fenrir
+          - Kore
+          - Aoede
+          - Puck
+          - Sulafat
+          - Zephyr
       orientasi:
         description: "Orientasi layar (otomatis_skill = ikuti aturan SKILL.md)"
         required: true
@@ -52,47 +94,6 @@ on:
           - "30"
           - "24"
           - "60"
-      mesin_tts:
-        description: "Mesin suara dubbing"
-        required: true
-        default: "elevenlabs_fallback_gemini"
-        type: choice
-        options:
-          - elevenlabs_fallback_gemini
-          - elevenlabs
-          - gemini_tts
-      elevenlabs_voice:
-        description: "Nama suara atau Voice ID ElevenLabs (cth: George, Andi, atau paste Voice ID)"
-        required: false
-        default: "George"
-        type: string
-      elevenlabs_model:
-        description: "Model ElevenLabs TTS"
-        required: false
-        default: "eleven_multilingual_v2"
-        type: choice
-        options:
-          - eleven_multilingual_v2
-          - eleven_flash_v2_5
-          - eleven_v3
-      suara_tts:
-        description: "Suara Google AI Studio TTS (jika pilih gemini_tts atau fallback)"
-        required: false
-        default: "Charon"
-        type: choice
-        options:
-          - Charon
-          - Enceladus
-          - Kore
-          - Puck
-          - Sulafat
-          - Achird
-          - Zephyr
-      path_file_dub:
-        description: "Khusus tahap2_render_dub: lokasi file dub di repo (cth: input/dub.wav)"
-        required: false
-        default: "input/dub.wav"
-        type: string
       catatan_visual:
         description: "Catatan latar, suasana, atau karakter (opsional)"
         required: false
@@ -106,7 +107,7 @@ on:
           - "720p (scale 0.67)"
           - "1080p (scale 1.0)"
       mode_validasi:
-        description: "Validasi sebelum render (cepat = anti-timeout untuk cerita panjang)"
+        description: "Validasi sebelum render (cepat = anti-timeout + audit visual rapat)"
         required: true
         default: "cepat"
         type: choice
@@ -114,12 +115,12 @@ on:
           - cepat
           - lengkap
       model_teks:
-        description: "Model Gemini pembuat naskah & kode animasi"
+        description: "Model utama pembuat kode animasi (otomatis pindah cadangan jika limit)"
         required: true
         default: "gemini-helium"
         type: string
       model_tts:
-        description: "Model Gemini TTS (cadangan)"
+        description: "Model utama Gemini TTS (dilewati jika pakai audio sendiri)"
         required: true
         default: "gemini-2.5-flash-preview-tts"
         type: string
@@ -146,6 +147,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Ekstrak Paket Skill ZIP Otomatis (jika ada)
         run: |
@@ -223,7 +226,7 @@ jobs:
             fi
           fi
 
-      - name: Siapkan Naskah, TTS, Kode Animasi & Rencana 20 Server
+      - name: Siapkan Audio/Naskah, Kode Animasi & Audit Visual Rapat
         id: prep
         env:
           PYTHONUNBUFFERED: "1"
@@ -232,8 +235,9 @@ jobs:
           MESIN_TTS: ${{ inputs.mesin_tts }}
           ELEVENLABS_VOICE: ${{ inputs.elevenlabs_voice }}
           ELEVENLABS_MODEL: ${{ inputs.elevenlabs_model }}
-          MODE_VALIDASI: ${{ inputs.mode_validasi }}
+          SUARA_TTS: ${{ inputs.suara_tts }}
           MODE_KERJA: ${{ inputs.mode_kerja }}
+          FILE_AUDIO: ${{ inputs.file_audio }}
           NAMA_CERITA: ${{ inputs.nama_cerita }}
           IDE_CERITA: ${{ inputs.ide_cerita }}
           NASKAH: ${{ inputs.naskah }}
@@ -241,13 +245,12 @@ jobs:
           ORIENTASI: ${{ inputs.orientasi }}
           GAYA_VISUAL: ${{ inputs.gaya_visual }}
           FPS: ${{ inputs.fps }}
-          SUARA_TTS: ${{ inputs.suara_tts }}
-          PATH_FILE_DUB: ${{ inputs.path_file_dub }}
           CATATAN_VISUAL: ${{ inputs.catatan_visual }}
+          MODE_VALIDASI: ${{ inputs.mode_validasi }}
           MODEL_TEKS: ${{ inputs.model_teks }}
           MODEL_TTS: ${{ inputs.model_tts }}
           JUMLAH_SERVER: "20"
-          MAX_REVISI: "2"
+          MAX_REVISI: "4"
         run: |
           if [ "${{ inputs.resolusi }}" = "1080p (scale 1.0)" ]; then
             export SKALA_RENDER="1.0"
