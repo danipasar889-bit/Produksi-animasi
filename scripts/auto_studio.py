@@ -28,6 +28,20 @@ ACTIVE_MODELS: dict[str, str] = {}
 EL_BASE = "https" + "://api.elevenlabs.io/v1"
 LOCAL_HOST = "http" + "://127.0.0.1"
 
+EL_PRESET_VOICES = {
+    "george": "JBFqnCBsd6RMkjVDRZzb",
+    "rachel": "21m00Tcm4TlvDq8ikWAM",
+    "adam": "pNInz6obpgDQGcFmaJgB",
+    "brian": "nPczCjzI2devNBz1zQrb",
+    "bill": "pqHfZKP75CvOlQylNhV4",
+    "daniel": "onwK4e9ZLuTAKqWW03F9",
+    "sarah": "EXAVITQu4vr4xnSDxMaL",
+    "charlie": "IKne3meq5aSn9XLyUdCD",
+    "callum": "N2lVS1w4EtoT3dr4eOWO",
+    "liam": "TX3LPaxmHKxFdv7VOQHJ",
+    "river": "SAz9YHcvj6GT2YYXdXww",
+}
+
 
 def env(name: str, default: str = "") -> str:
     return (os.environ.get(name) or default).strip()
@@ -447,17 +461,21 @@ def resolve_elevenlabs_voice_id(api_key: str, voice_input: str) -> str:
     v = (voice_input or "").strip()
     if len(v) >= 16 and re.fullmatch(r"[A-Za-z0-9]+", v):
         return v
+    vl = v.lower()
+    if vl in EL_PRESET_VOICES:
+        return EL_PRESET_VOICES[vl]
+
     req = urllib.request.Request(f"{EL_BASE}/voices", headers={"xi-api-key": api_key, "Accept": "application/json"})
     try:
         with urllib.request.urlopen(req, timeout=30) as resp:
             voices = json.loads(resp.read().decode("utf-8")).get("voices") or []
     except Exception as exc:
-        print(f"Peringatan: gagal ambil daftar suara ElevenLabs ({exc}), pakai default.", flush=True)
-        return v or "JBFqnCBsd6RMkjVDRZzb"
+        print(f"Peringatan: gagal ambil daftar suara ElevenLabs ({exc}), pakai Voice ID default George.", flush=True)
+        return EL_PRESET_VOICES["george"]
+
     if not voices:
-        return v or "JBFqnCBsd6RMkjVDRZzb"
-    if v and v.lower() != "otomatis":
-        vl = v.lower()
+        return EL_PRESET_VOICES["george"]
+    if v and vl != "otomatis":
         for item in voices:
             if (item.get("voice_id") or "").lower() == vl or (item.get("name") or "").lower() == vl:
                 return item["voice_id"]
@@ -623,11 +641,33 @@ def align_words_with_audio(wav_path: Path, clean_script: str = "") -> dict:
         return estimate_words_json(clean_script.strip(), total_dur=dur)
 
 
-def build_skill_context(adapter: dict) -> str:
-    chunks: list[str] = []
-    budget = 45000
+def extract_engine_exports() -> str:
+    """Membaca daftar export asli dari engine/*.ts dan src/*.ts agar AI tidak menebak nama import."""
+    lines: list[str] = []
+    for folder, alias in (("engine", "@engine"), ("src", "src")):
+        d = ROOT / folder
+        if not d.exists() or not d.is_dir():
+            continue
+        for p in sorted(d.rglob("*.ts")) + sorted(d.rglob("*.tsx")):
+            rel_no_ext = p.relative_to(d).with_suffix("").as_posix()
+            mod_name = f"{alias}/{rel_no_ext}"
+            txt = p.read_text(encoding="utf-8", errors="ignore")
+            sigs = []
+            for ln in txt.splitlines():
+                st = ln.strip()
+                if st.startswith("export "):
+                    sigs.append(st[:150])
+            if sigs:
+                lines.append(f"[{mod_name}]\n  " + "\n  ".join(sigs[:25]))
+    return "\n".join(lines)[:20000]
 
-    def add_chunk(title: str, content: str, cap: int = 12000) -> None:
+
+def build_skill_context(adapter: dict, current_story_dir: Path | None = None) -> tuple[str, str]:
+    """Memindai SKILL.md, references/*.md, contoh proyek asli (bukan proyek baru), export engine, & aset."""
+    chunks: list[str] = []
+    budget = 140000
+
+    def add_chunk(title: str, content: str, cap: int = 24000) -> None:
         nonlocal budget
         if not content.strip() or budget <= 0:
             return
@@ -636,26 +676,32 @@ def build_skill_context(adapter: dict) -> str:
         budget -= len(piece)
 
     if (ROOT / "SKILL.md").exists():
-        add_chunk("SKILL.md", (ROOT / "SKILL.md").read_text(encoding="utf-8", errors="ignore"), 16000)
+        add_chunk("SKILL.md", (ROOT / "SKILL.md").read_text(encoding="utf-8", errors="ignore"), 25000)
 
-    ref_dir = ROOT / "references"
-    if ref_dir.exists():
-        for md in sorted(ref_dir.rglob("*.md")):
-            add_chunk(md.relative_to(ROOT).as_posix(), md.read_text(encoding="utf-8", errors="ignore"), 8000)
-
-    for meta in ("package.json", "requirements.txt"):
-        if (ROOT / meta).exists():
-            add_chunk(meta, (ROOT / meta).read_text(encoding="utf-8", errors="ignore"), 2500)
-
+    # Prioritaskan contoh proyek asli yang sudah punya file kode (lewati current_story_dir)
     sample_files: list[Path] = []
+    cur_res = current_story_dir.resolve() if current_story_dir else None
+    code_exts = ("*.ts", "*.tsx", "*.js", "*.html", "*.py")
     for base_name in (adapter.get("projects_dir", "stories"), "stories", "proyek"):
         base_p = ROOT / base_name
-        if base_p.exists():
-            subs = [d for d in sorted(base_p.iterdir()) if d.is_dir() and not d.name.startswith(".")]
-            if subs:
-                for ext in ("*.ts", "*.tsx", "*.js", "*.html", "*.py"):
-                    sample_files.extend(sorted(subs[0].glob(ext)))
+        if not base_p.exists():
+            continue
+        subs = [
+            d for d in sorted(base_p.iterdir())
+            if d.is_dir() and not d.name.startswith(".") and (cur_res is None or d.resolve() != cur_res)
+        ]
+        # Utamakan mulai-dunia jika ada
+        subs.sort(key=lambda d: (0 if d.name == "mulai-dunia" else 1, d.name))
+        for cand_dir in subs:
+            found = []
+            for ext in code_exts:
+                found.extend(sorted(cand_dir.glob(ext)))
+            if found:
+                sample_files = found
+                print(f"Memuat contoh referensi dari: {cand_dir.relative_to(ROOT).as_posix()} ({len(found)} file)", flush=True)
                 break
+        if sample_files:
+            break
     if not sample_files and (ROOT / "src").exists():
         for ext in ("*.tsx", "*.ts", "*.js"):
             sample_files.extend(sorted((ROOT / "src").glob(ext))[:4])
@@ -663,7 +709,21 @@ def build_skill_context(adapter: dict) -> str:
         sample_files.append(ROOT / "index.html")
     for sp in sample_files[:6]:
         if sp.name != "auto_studio.py":
-            add_chunk(f"CONTOH {sp.relative_to(ROOT).as_posix()}", sp.read_text(encoding="utf-8", errors="ignore"), 5000)
+            add_chunk(f"CONTOH KERJA ASLI {sp.relative_to(ROOT).as_posix()}", sp.read_text(encoding="utf-8", errors="ignore"), 12000)
+
+    # Daftar export asli modul engine/src
+    exports_summary = extract_engine_exports()
+    if exports_summary:
+        add_chunk("EXPORT ASLI MODUL ENGINE (WAJIB IKUTI PERSIS, DILARANG MENEBAK)", exports_summary, 20000)
+
+    ref_dir = ROOT / "references"
+    if ref_dir.exists():
+        for md in sorted(ref_dir.rglob("*.md")):
+            add_chunk(md.relative_to(ROOT).as_posix(), md.read_text(encoding="utf-8", errors="ignore"), 12000)
+
+    for meta in ("package.json", "requirements.txt"):
+        if (ROOT / meta).exists():
+            add_chunk(meta, (ROOT / meta).read_text(encoding="utf-8", errors="ignore"), 2500)
 
     asset_lines = []
     for dname in ("tekstur", "textures", "bunyi", "sfx", "music", "audio", "assets", "public", "scripts"):
@@ -675,7 +735,7 @@ def build_skill_context(adapter: dict) -> str:
     if asset_lines:
         add_chunk("ASET & SKRIP TERSEDIA DI REPO", "\n".join(asset_lines), 4000)
 
-    return "\n\n".join(chunks)
+    return "\n\n".join(chunks), exports_summary
 
 
 def generate_script_and_timestamp(
@@ -768,8 +828,9 @@ def generate_story_code(
     if engine == "stickman3d":
         engine_rules = (
             "- Wajib menghasilkan minimal `story.ts` (boleh tambah `dunia.ts` dan `suara.py`) di dalam folder proyek.\n"
-            "- Semua import engine memakai `@engine/...` persis seperti contoh.\n"
+            "- HANYA import nama yang benar-benar ada di bagian EXPORT ASLI MODUL ENGINE dan CONTOH KERJA ASLI.\n"
             "- JANGAN pernah mengisi `map`/`normalMap`/`roughnessMap`/`bumpMap`/`aoMap` Three.js dengan Material, string, atau undefined.\n"
+            "- Jika memakai `effects` pada shot, pastikan `kind`/`type` memakai nama valid (`boom`, `smoke`, `fire`, `splash`, `debris`, `impact`, `dust`, `lines`) persis seperti di contoh/engine.\n"
             "- Patuhi Quality Gate di `SKILL.md` (wide shot <= 15%, close/medium/insert >= 65%, objek kunci `thing`, nama `sfx` valid)."
         )
     elif engine == "remotion":
@@ -821,7 +882,7 @@ def generate_story_code(
     else:
         engine_rules = f"- Ikuti persis struktur file dan konvensi pada `SKILL.md` (folder proyek aktif: `{rel_dir}`)."
 
-    prompt = f"""Kamu adalah sutradara dan developer ahli yang mematuhi 100% panduan `SKILL.md` dan `references/` milik skill ini.
+    prompt = f"""Kamu adalah sutradara dan developer ahli yang mematuhi 100% panduan `SKILL.md`, `CONTOH KERJA ASLI`, dan `EXPORT ASLI MODUL ENGINE` milik skill ini.
 
 {skill_context}
 
@@ -848,7 +909,7 @@ Kembalikan HANYA JSON valid berisi peta nama file -> kode lengkap:
     print(f"Membuat kode animasi [{engine}] dengan {ACTIVE_MODELS.get('text') or text_model}...", flush=True)
     resp = generate_with_fallback(
         client, text_model, prompt,
-        types.GenerateContentConfig(response_mime_type="application/json", temperature=0.4),
+        types.GenerateContentConfig(response_mime_type="application/json", temperature=0.35),
         kind="text",
     )
     parsed = extract_json(resp.text)
@@ -910,7 +971,8 @@ def restore_sync_files(story_dir: Path, sync_rel_paths: list[str]) -> None:
 
 
 def fix_story_code(
-    client, types, text_model: str, story_dir: Path, sync_paths: list[str], error_log: str, words_data: dict
+    client, types, text_model: str, story_dir: Path, sync_paths: list[str],
+    error_log: str, words_data: dict, exports_summary: str = ""
 ) -> dict[str, str]:
     current_files: dict[str, str] = {}
     for ext in ("*.ts", "*.tsx", "*.js", "*.html", "*.css", "*.py"):
@@ -923,6 +985,10 @@ def fix_story_code(
 
     prompt = f"""Kode animasi di bawah gagal saat validasi/build/render.
 Perbaiki SEMUA error berikut tanpa merusak kontrak render paralel dan `words.json`.
+Pastikan setiap import dan properti (seperti `effects`, `sfx`, material Three.js) sesuai 100% dengan EXPORT ASLI MODUL ENGINE di bawah.
+
+EXPORT ASLI MODUL ENGINE:
+{exports_summary[:18000]}
 
 ERROR / LAPORAN:
 {error_log[-8000:]}
@@ -943,7 +1009,7 @@ Kembalikan HANYA JSON valid berisi seluruh file lengkap yang diperbaiki:
     print(f"Mengirim laporan error ke {ACTIVE_MODELS.get('text') or text_model} untuk perbaikan otomatis...", flush=True)
     resp = generate_with_fallback(
         client, text_model, prompt,
-        types.GenerateContentConfig(response_mime_type="application/json", temperature=0.25),
+        types.GenerateContentConfig(response_mime_type="application/json", temperature=0.2),
         kind="text",
     )
     parsed = extract_json(resp.text)
@@ -1297,7 +1363,7 @@ def run_prepare() -> None:
     text_model = env("MODEL_TEKS", "gemini-helium")
     tts_model = env("MODEL_TTS", "gemini-2.5-flash-preview-tts")
     scale = float(env("SKALA_RENDER", "0.67"))
-    max_revisi = int(env("MAX_REVISI", "2"))
+    max_revisi = max(4, int(env("MAX_REVISI", "4")))
     jumlah_server = int(env("JUMLAH_SERVER", "20"))
 
     client = genai.Client(api_key=api_key)
@@ -1405,7 +1471,7 @@ def run_prepare() -> None:
             "words": words_data["words"], "voiceEnd": words_data["end"], "script": words_data["script"],
         }, ensure_ascii=False, indent=1), encoding="utf-8")
 
-    skill_ctx = build_skill_context(adapter)
+    skill_ctx, exports_summary = build_skill_context(adapter, current_story_dir=story_dir)
     gen_files = generate_story_code(
         client, types, text_model, adapter, story_dir, words_data, catatan_visual,
         orientasi, gaya_visual, fps_input, width, height, total_frames_est, skill_ctx
@@ -1421,7 +1487,7 @@ def run_prepare() -> None:
             break
         check_status = f"WARN (code {rc})"
         if attempt < max_revisi:
-            patched = fix_story_code(client, types, text_model, story_dir, sync_paths, last_check_log, words_data)
+            patched = fix_story_code(client, types, text_model, story_dir, sync_paths, last_check_log, words_data, exports_summary)
             sync_paths = sorted(set(sync_paths + write_generated_files(patched, story_dir, adapter)))
         elif rc != 2:
             raise RuntimeError("Validasi/build gagal setelah perbaikan otomatis:\n" + last_check_log[-4000:])
