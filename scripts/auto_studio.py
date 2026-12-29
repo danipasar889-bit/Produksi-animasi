@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Pipeline paralel 20 server Universal + Inspeksi Anti-Layar-Putih (6 Titik) + Anti-Teks-Terbalik."""
+"""Pipeline paralel 20 server Universal + Anti-Kedipan-Putih Rapat + Anti-Z-Fighting + Anti-Halang-Teks."""
 
 from __future__ import annotations
 
@@ -809,19 +809,23 @@ Kembalikan HANYA JSON valid:
 
 def build_anti_bug_visual_rules(voice_end: float) -> str:
     return (
-        "ATURAN WAJIB ANTI-LAYAR-PUTIH & ANTI-TEKS-TERBALIK (WAJIB PATUHI 100%):\n"
-        f"1. CAKUPAN DURASI PENUH: Adegan/shot WAJIB terisi terus-menerus dari detik 0 sampai t={voice_end:.2f} detik (awal, tengah, dan penutup). DILARANG berhenti sebelum audio selesai.\n"
-        "2. ANTI LAYAR PUTIH / OVEREXPOSED:\n"
-        "   - JANGAN menumpuk banyak lampu terang atau memakai intensitas cahaya berlebihan yang membakar layar menjadi putih.\n"
-        "   - JANGAN memakai kabut (Fog / FogExp2) berwarna putih/terang atau jarak fog terlalu dekat dengan kamera.\n"
-        "   - PASTIKAN setiap lokasi (babak awal, tengah, maupun akhir) memiliki lantai, dinding/latar 3D berwarna kontras, serta batas ruangan jelas.\n"
-        "   - PASTIKAN setiap koordinat kamera & arah pandang (lookAt) berada DI DALAM area dunia yang dibangun dengan jarak aman dari dinding/langit-langit (jangan pernah menembus dinding putih atau mengarah ke ruang kosong di luar panggung).\n"
-        "3. ANTI TEKS TERBALIK / CERMIN DI DALAM 3D (papan nama, layar monitor, poster, dokumen, plakat):\n"
-        "   - Pada semua mesh yang menampilkan teks (`CanvasTexture`), WAJIB gunakan `side: THREE.FrontSide` (JANGAN pakai `THREE.DoubleSide` agar teks tidak pernah terbaca terbalik dari belakang). Pasang panel belakang padat di balik layar/papan.\n"
-        "   - Arahkan sisi depan lokal (`+Z`) mesh teks menghadap langsung ke arah kamera pada shot tempat teks itu tampil, sehingga tulisan terbaca normal dari kiri ke kanan.\n"
-        "   - DILARANG keras memberi skala negatif (`scale.x < 0` / `scale.y < 0`), `texture.repeat.x < 0`, atau `ctx.scale(-1, 1)` pada objek/grup yang berisi teks.\n"
-        "   - DILARANG mengatur `texture.flipY = false` pada `THREE.CanvasTexture` (biarkan default `true` agar teks tidak terbalik vertikal/jungkir balik).\n"
-        "   - Jika memasang teks di permukaan kotak (`BoxGeometry`), tempelkan sebagai `PlaneGeometry` terpisah 0.01–0.02 unit di sisi depan kotak yang menghadap kamera."
+        "ATURAN WAJIB KUALITAS VISUAL (PATUHI 100% — AKAN DIAUDIT OTOMATIS):\n"
+        f"1. CAKUPAN DURASI PENUH: Adegan/shot WAJIB terisi terus-menerus dari detik 0 sampai t={voice_end:.2f} detik (awal, tengah, hingga penutup). DILARANG berhenti sebelum audio selesai.\n"
+        "2. ANTI KEDIPAN / LAYAR PUTIH & OVEREXPOSED:\n"
+        "   - DILARANG membuat efek transisi kilat putih (white flash), fade-to-white, bloom/emissive memenuhi layar, atau menaruh mesh awan/kabut putih melintas dekat lensa kamera saat perpindahan dunia/shot. Gunakan hard cut bersih atau gerakan kamera mulus.\n"
+        "   - JANGAN menumpuk lampu terang berlebih yang membakar scene menjadi putih. Jarak Fog/FogExp2 tidak boleh dekat kamera dan dilarang memakai fog putih rapat (gunakan near >= 18, far >= 60 atau warna sesuai suasana gelap/senja).\n"
+        "   - PASTIKAN setiap koordinat kamera & target lookAt berada DI DALAM area dunia yang dibangun dengan jarak aman dari dinding/langit-langit (jangan pernah menembus tembok putih atau mengarah ke ruang kosong).\n"
+        "3. ANTI Z-FIGHTING (AIR PANTAI / LANTAI / GENANGAN TIDAK BOLEH BERKEDIP HILANG-MUNCUL):\n"
+        "   - Setiap bidang datar bertumpuk (pasir vs air laut, jalan vs marka, lantai vs karpet/genangan) WAJIB memiliki selisih tinggi `y` minimal 0.12–0.20 unit, ATAU dipisahkan posisinya pada sumbu Z/X agar tidak pernah saling menembus.\n"
+        "   - Khusus adegan pantai/laut: pisahkan zona daratan pasir kering (misal z >= 0, y = 0.0) dan zona air laut di belakang garis pantai (z < -0.5, y = -0.22). Amplitudo animasi ombak `sin(t)` maksimal ±0.04 agar permukaan air TIDAK PERNAH menembus/menutupi lantai pasir tempat karakter berdiri.\n"
+        "   - Karakter pantai wajib berdiri di atas daratan pasir (bukan di atas air). Adegan luar angkasa wajib melayang tanpa lantai datar di bawah kaki. Kurangi kilap/pantulan lantai basah (roughness >= 0.45) agar pantulan teks tidak mengganggu area subtitle di bagian bawah layar.\n"
+        "4. ANTI HALANG TEKS (OCCLUSION) & FRAMING KARAKTER UTUH:\n"
+        "   - Semua papan nama lokasi, papan harga/promo, dan layar monitor penting WAJIB diposisikan LEBIH TINGGI dari kepala karakter (tepi bawah papan minimal +0.4 unit di atas puncak kepala karakter) atau digeser terpisah ke kiri/kanan agar karakter TIDAK PERNAH menutupi huruf/angka penting.\n"
+        "   - Sumbu pandang antara kamera dan papan teks WAJIB 100% kosong: DILARANG menempatkan bola lampu gantung, kabel, pohon, atau partikel di depan papan teks.\n"
+        "   - Pastikan karakter utama tetap UTUH di dalam frame (tidak terpotong separuh badan di tepi kiri/kanan saat kamera zoom atau panning).\n"
+        "5. ANTI TEKS TERBALIK / CERMIN DI DALAM 3D:\n"
+        "   - Semua mesh teks (`CanvasTexture`) WAJIB memakai `side: THREE.FrontSide` (JANGAN `THREE.DoubleSide`) dengan panel belakang padat, sisi depan lokal (`+Z`) menghadap langsung ke kamera.\n"
+        "   - DILARANG memakai `texture.flipY = false`, skala negatif (`scale.x < 0` / `scale.y < 0`), `texture.repeat.x < 0`, atau `ctx.scale(-1, 1)` pada objek/canvas yang berisi teks."
     )
 
 
@@ -978,15 +982,14 @@ def fix_story_code(
         if p.exists():
             current_files[rel] = p.read_text(encoding="utf-8", errors="ignore")
 
-    prompt = f"""Kode animasi di bawah gagal saat validasi/build atau terdeteksi MASALAH VISUAL (LAYAR PUTIH / DATAR / TEKS TERBALIK).
+    prompt = f"""Kode animasi di bawah gagal saat validasi/build atau terdeteksi MASALAH VISUAL (KEDIPAN LAYAR PUTIH / OVEREXPOSED / Z-FIGHTING / TEKS TERBALIK).
 Perbaiki SEMUA error dan masalah visual berikut secara tuntas:
 - Jika ada error import/properti: ikuti persis EXPORT ASLI MODUL ENGINE.
-- Jika terdeteksi LAYAR PUTIH / OVEREXPOSED / DATAR SATU WARNA pada titik waktu tertentu (misal awal 3%, 18%, atau akhir 94%):
-  1. Cek shot yang aktif pada detik tersebut di `story.ts` dan lokasi panggungnya di `dunia.ts`!
-  2. Pastikan koordinat kamera dan target `lookAt` berada DI DALAM ruangan/area yang dibangun (tidak di luar batas panggung, tidak menembus tembok putih, tidak mengarah ke langit kosong).
-  3. Turunkan intensitas cahaya bila terlalu silau dan pastikan kabut (`fog`) tidak berwarna putih dekat kamera.
-  4. Jika durasi adegan lebih pendek dari `words.json` (`end={words_data.get('end')}s`), lengkapi shot sampai menutup seluruh durasi audio.
-- Jika terdeteksi potensi TEKS TERBALIK: hapus `flipY = false` pada `CanvasTexture`, hapus `ctx.scale(-1, ...)`, pakai `side: THREE.FrontSide` + panel belakang, dan hadapkan sisi depan `+Z` objek teks langsung ke kamera.
+- Jika terdeteksi KEDIPAN/LAYAR PUTIH pada detik/frame tertentu (termasuk saat transisi antar dunia):
+  1. Hapus segala efek flash putih, fade-to-white, kabut putih rapat, atau awan putih yang menghalangi kamera di sekitar detik tersebut!
+  2. Cek shot pada detik tersebut di `story.ts` dan lokasi panggungnya di `dunia.ts`: pastikan koordinat kamera dan `lookAt` berada DI DALAM ruangan/area panggung (tidak menembus tembok putih atau keluar batas dunia), dan turunkan intensitas cahaya bila overexposed.
+  3. Jika durasi adegan lebih pendek dari `words.json` (`end={words_data.get('end')}s`), lengkapi shot sampai menutup seluruh durasi audio.
+- Sekaligus pastikan: bidang air/pasir/lantai punya jarak `y` >= 0.15 unit (anti z-fighting), papan teks berada di atas kepala karakter tanpa tertutup lampu/karakter, dan tidak ada `.flipY = false` atau `ctx.scale(-1, ...)` pada teks.
 
 EXPORT ASLI MODUL ENGINE:
 {exports_summary[:18000]}
@@ -1017,53 +1020,152 @@ Kembalikan HANYA JSON valid berisi seluruh file lengkap yang diperbaiki:
     return parsed.get("files") if isinstance(parsed.get("files"), dict) else parsed
 
 
-# --- Detektor Anti-Layar-Putih & Anti-Teks-Terbalik (Tanpa Pillow, Cukup FFmpeg + NumPy) ---
+# --- Detektor Anti-Kedipan-Putih, Anti-Z-Fighting & Anti-Teks-Terbalik (FFmpeg + NumPy) ---
 
-def inspect_media_blank(media_path: Path) -> tuple[bool, str]:
+def _eval_rgb_frame_blank(raw_bytes: bytes, w: int, h: int, tag: str = "") -> tuple[bool, str]:
     import numpy as np
 
+    arr = np.frombuffer(raw_bytes, dtype=np.uint8).reshape((h, w, 3)).astype(np.float32)
+    # Potong pinggir 10% (vignette) dan area subtitle bawah 38% agar fokus pada visual utama
+    y0, y1 = int(h * 0.10), int(h * 0.62)
+    x0, x1 = int(w * 0.10), int(w * 0.90)
+    crop = arr[y0:y1, x0:x1, :]
+    white_ratio = float(np.mean((crop[:, :, 0] > 228) & (crop[:, :, 1] > 228) & (crop[:, :, 2] > 228)))
+    black_ratio = float(np.mean((crop[:, :, 0] < 12) & (crop[:, :, 1] < 12) & (crop[:, :, 2] < 12)))
+    std_val = float(np.std(crop))
+    mr, mg, mb = float(crop[:, :, 0].mean()), float(crop[:, :, 1].mean()), float(crop[:, :, 2].mean())
+    pfx = f"{tag}, " if tag else ""
+
+    if white_ratio >= 0.72 or (white_ratio >= 0.58 and std_val < 16.0):
+        return True, f"KEDIPAN/LAYAR PUTIH ({pfx}putih={white_ratio * 100:.1f}%, std={std_val:.1f}, RGB={mr:.0f},{mg:.0f},{mb:.0f})"
+    if black_ratio >= 0.95 and std_val < 4.0:
+        return True, f"LAYAR HITAM POLOS ({pfx}hitam={black_ratio * 100:.1f}%, std={std_val:.1f})"
+    if std_val < 4.5:
+        return True, f"LAYAR DATAR SATU WARNA / MENTOK DINDING ({pfx}std={std_val:.1f}, RGB={mr:.0f},{mg:.0f},{mb:.0f})"
+    return False, f"OK (putih={white_ratio * 100:.1f}%, std={std_val:.1f})"
+
+
+def inspect_media_frames_blank(media_path: Path, max_frames: int = 4) -> tuple[bool, str]:
     w, h = 160, 160
     r = subprocess.run(
         [
             "ffmpeg", "-v", "error", "-i", str(media_path),
-            "-vframes", "1", "-vf", f"scale={w}:{h}",
+            "-vframes", str(max_frames), "-vf", f"scale={w}:{h}",
             "-f", "rawvideo", "-pix_fmt", "rgb24", "-",
         ],
         capture_output=True, check=False,
     )
-    expected = w * h * 3
-    if r.returncode != 0 or len(r.stdout) < expected:
+    frame_bytes = w * h * 3
+    if r.returncode != 0 or len(r.stdout) < frame_bytes:
         return True, "Gagal membaca frame pemeriksaan dari hasil render"
 
-    arr = np.frombuffer(r.stdout[:expected], dtype=np.uint8).reshape((h, w, 3)).astype(np.float32)
-    # Potong pinggir 10% (vignette) dan bawah 40% (area subtitle) agar fokus pada kanvas 3D
-    crop = arr[16:96, 16:144, :]
-    white_ratio = float(np.mean((crop[:, :, 0] > 230) & (crop[:, :, 1] > 230) & (crop[:, :, 2] > 230)))
-    black_ratio = float(np.mean((crop[:, :, 0] < 12) & (crop[:, :, 1] < 12) & (crop[:, :, 2] < 12)))
-    std_val = float(np.std(crop))
-    mr, mg, mb = float(crop[:, :, 0].mean()), float(crop[:, :, 1].mean()), float(crop[:, :, 2].mean())
-
-    if white_ratio >= 0.80 or (white_ratio >= 0.65 and std_val < 12.0):
-        return True, f"LAYAR PUTIH/OVEREXPOSED (putih={white_ratio * 100:.1f}%, std={std_val:.1f}, RGB={mr:.0f},{mg:.0f},{mb:.0f})"
-    if black_ratio >= 0.95 and std_val < 4.0:
-        return True, f"LAYAR HITAM POLOS (hitam={black_ratio * 100:.1f}%, std={std_val:.1f})"
-    if std_val < 4.5:
-        return True, f"LAYAR DATAR SATU WARNA / MENTOK DINDING (std={std_val:.1f}, RGB={mr:.0f},{mg:.0f},{mb:.0f})"
-    return False, f"OK (putih={white_ratio * 100:.1f}%, std={std_val:.1f}, RGB={mr:.0f},{mg:.0f},{mb:.0f})"
+    n_frames = min(max_frames, len(r.stdout) // frame_bytes)
+    last_ok = "OK"
+    for idx in range(n_frames):
+        buf = r.stdout[idx * frame_bytes : (idx + 1) * frame_bytes]
+        is_bad, detail = _eval_rgb_frame_blank(buf, w, h, tag=f"f+{idx}")
+        if is_bad:
+            return True, detail
+        last_ok = detail
+    return False, f"{last_ok} [{n_frames}f]"
 
 
-def check_flipped_text_lint(story_dir: Path, sync_paths: list[str]) -> list[str]:
+def inspect_image_bytes_blank(img_bytes: bytes) -> tuple[bool, str]:
+    w, h = 160, 160
+    r = subprocess.run(
+        [
+            "ffmpeg", "-v", "error", "-f", "image2pipe", "-i", "-",
+            "-vframes", "1", "-vf", f"scale={w}:{h}",
+            "-f", "rawvideo", "-pix_fmt", "rgb24", "-",
+        ],
+        input=img_bytes, capture_output=True, check=False,
+    )
+    frame_bytes = w * h * 3
+    if r.returncode != 0 or len(r.stdout) < frame_bytes:
+        return True, "Gagal memproses screenshot pemeriksaan"
+    return _eval_rgb_frame_blank(r.stdout[:frame_bytes], w, h)
+
+
+def check_visual_code_lint(story_dir: Path, sync_paths: list[str]) -> list[str]:
     issues: list[str] = []
     targets = [p for ext in ("*.ts", "*.tsx", "*.js") for p in sorted(story_dir.glob(ext))]
     targets += [ROOT / rel for rel in sync_paths if (ROOT / rel).exists() and rel.endswith((".ts", ".tsx", ".js"))]
     for p in targets:
         txt = p.read_text(encoding="utf-8", errors="ignore")
-        if "CanvasTexture" not in txt and "fillText" not in txt:
+        if "CanvasTexture" in txt or "fillText" in txt:
+            if re.search(r"\.flipY\s*=\s*false", txt):
+                issues.append(f"{p.name}: ditemukan `.flipY = false` bersama CanvasTexture/fillText (membuat teks terbalik vertikal).")
+            if re.search(r"\.scale\(\s*-\s*1\s*,", txt):
+                issues.append(f"{p.name}: ditemukan `ctx.scale(-1, ...)` bersama teks canvas (membuat teks terbalik cermin).")
+        if re.search(r"new\s+THREE\.FogExp2\s*\(\s*(?:0xffffff|['\"]#fff(?:fff)?['\"])\s*,\s*0?\.[1-9]", txt, re.I):
+            issues.append(f"{p.name}: ditemukan `FogExp2` putih pekat yang menyebabkan layar berkedip/tertutup putih.")
+        m_fog = re.search(r"new\s+THREE\.Fog\s*\(\s*(?:0xffffff|['\"]#fff(?:fff)?['\"])\s*,\s*([0-9.]+)\s*,\s*([0-9.]+)\s*\)", txt, re.I)
+        if m_fog and float(m_fog.group(2)) < 25.0:
+            issues.append(f"{p.name}: ditemukan `THREE.Fog` putih terlalu dekat (far={m_fog.group(2)}), rawan layar putih.")
+    return issues
+
+
+def collect_stickman_sample_frames(info: dict, tf: int, r_fps: float) -> list[tuple[int, str]]:
+    """Menyusun hingga 16 titik pemeriksaan rapat: 12 titik merata + titik perpindahan antar-shot."""
+    points: list[tuple[int, str]] = []
+    seen_buckets: set[int] = set()
+
+    def add_pt(f_idx: int, label: str) -> None:
+        clamped = max(0, min(max(0, tf - 3), f_idx))
+        bucket = clamped // max(1, int(r_fps * 1.5))
+        if bucket not in seen_buckets:
+            seen_buckets.add(bucket)
+            points.append((clamped, label))
+
+    # 1. Titik perpindahan shot dari metadata engine (jika tersedia)
+    shots = info.get("shots") if isinstance(info, dict) else None
+    if isinstance(shots, list) and len(shots) > 1:
+        acc_t = 0.0
+        cut_times: list[float] = []
+        for idx, sh in enumerate(shots):
+            if not isinstance(sh, dict):
+                continue
+            if any(k in sh for k in ("start", "at", "from", "t")):
+                t_val = float(sh.get("start") or sh.get("at") or sh.get("from") or sh.get("t") or 0.0)
+                if idx > 0 and t_val > 0:
+                    cut_times.append(t_val)
+            elif any(k in sh for k in ("dur", "duration")):
+                acc_t += float(sh.get("dur") or sh.get("duration") or 0.0)
+                if idx < len(shots) - 1:
+                    cut_times.append(acc_t)
+        if cut_times:
+            step = max(1, len(cut_times) // 5)
+            for ct in cut_times[::step][:5]:
+                add_pt(int(ct * r_fps), f"transisi {ct:.1f}s")
+
+    # 2. 12 titik merata dari awal (2%) sampai penutup (96%)
+    for pct in (0.02, 0.10, 0.18, 0.27, 0.36, 0.45, 0.52, 0.61, 0.70, 0.79, 0.88, 0.96):
+        add_pt(int(tf * pct), f"titik {int(pct * 100)}%")
+
+    points.sort(key=lambda x: x[0])
+    return points[:16]
+
+
+def scan_generated_stills(outdir: Path) -> list[str]:
+    """Memeriksa semua gambar still per-shot (bukan contact sheet) jika dihasilkan oleh --stills."""
+    issues: list[str] = []
+    candidates: list[Path] = []
+    for sub in (outdir, outdir / "stills"):
+        if not sub.exists():
             continue
-        if re.search(r"\.flipY\s*=\s*false", txt):
-            issues.append(f"{p.name}: ditemukan `.flipY = false` bersama CanvasTexture/fillText (membuat teks terbalik vertikal).")
-        if re.search(r"\.scale\(\s*-\s*1\s*,", txt):
-            issues.append(f"{p.name}: ditemukan `ctx.scale(-1, ...)` bersama teks canvas (membuat teks terbalik cermin).")
+        for ext in ("*.png", "*.jpg", "*.jpeg"):
+            for p in sorted(sub.glob(ext)):
+                low = p.name.lower()
+                if "sheet" in low or low.startswith("_chk_") or low.startswith("_val_"):
+                    continue
+                candidates.append(p)
+    for p in candidates[:40]:
+        is_bad, detail = inspect_media_frames_blank(p, max_frames=1)
+        if is_bad:
+            print(f"  Still bermasalah ({p.name}): {detail}", flush=True)
+            issues.append(f"Still {p.name}: {detail}")
+    if candidates and not issues:
+        print(f"  Semua {len(candidates[:40])} file still pratinjau lolos cek anti-putih.", flush=True)
     return issues
 
 
@@ -1098,6 +1200,58 @@ def probe_stickman_info(story_dir: Path, words_data: dict, scale: float) -> dict
 class _QuietHandler(http.server.SimpleHTTPRequestHandler):
     def log_message(self, format, *args):
         return
+
+
+def validate_threejs_samples(
+    story_dir: Path, fps: float, total_frames: int, width: int, height: int
+) -> tuple[int, str]:
+    """Cek 10 titik sepanjang durasi Three.js dalam satu sesi Playwright agar cepat & akurat."""
+    from playwright.sync_api import sync_playwright
+
+    html_file = story_dir / "index.html"
+    if not html_file.exists():
+        return 1, f"index.html tidak ditemukan di {story_dir}"
+
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), functools.partial(_QuietHandler, directory=str(ROOT)))
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    rel_url = html_file.relative_to(ROOT).as_posix()
+    page_errors: list[str] = []
+    issues: list[str] = []
+
+    flags = [
+        "--ignore-gpu-blocklist", "--use-gl=angle", "--use-angle=swiftshader",
+        "--enable-webgl", "--disable-gpu-vsync", "--no-sandbox",
+    ]
+    try:
+        with sync_playwright() as pw:
+            browser = pw.chromium.launch(headless=True, args=flags, executable_path=os.environ.get("CHROME") or None)
+            try:
+                page = browser.new_page(viewport={"width": max(240, width // 2), "height": max(240, height // 2)})
+                page.on("pageerror", lambda e: page_errors.append(f"PageError: {e}"))
+                page.on("console", lambda m: page_errors.append(f"ConsoleError: {m.text}") if m.type == "error" else None)
+                page.goto(f"{LOCAL_HOST}:{srv.server_address[1]}/{rel_url}", wait_until="networkidle", timeout=60000)
+                page.wait_for_function("() => typeof window.__STUDIO_RENDER === 'function'", timeout=30000)
+                page.evaluate("async () => { if (window.__STUDIO_READY) await window.__STUDIO_READY; }")
+
+                for pct in (0.02, 0.12, 0.24, 0.36, 0.48, 0.60, 0.72, 0.84, 0.95):
+                    f_idx = max(0, min(total_frames - 1, int(total_frames * pct)))
+                    page.evaluate("async ([f, r, t]) => { await window.__STUDIO_RENDER(f, r, t); }", [f_idx, fps, total_frames])
+                    shot = page.screenshot(type="jpeg", quality=85)
+                    is_bad, detail = inspect_image_bytes_blank(shot)
+                    print(f"  Cek Three.js {int(pct * 100)}% (t={f_idx / fps:.1f}s / f={f_idx}): {detail}", flush=True)
+                    if is_bad:
+                        issues.append(f"Titik {int(pct * 100)}% (detik ke-{f_idx / fps:.1f}s / frame {f_idx}): {detail}")
+            finally:
+                browser.close()
+        if page_errors:
+            return 1, "\n".join(page_errors[:20])
+        if issues:
+            return 1, "INSPEKSI VISUAL GAGAL:\n" + "\n".join(issues)
+        return 0, "OK"
+    except Exception as exc:
+        return 1, f"{exc}\n" + "\n".join(page_errors[:10])
+    finally:
+        srv.shutdown()
 
 
 def render_threejs_range(
@@ -1241,20 +1395,10 @@ def run_validation(
     outdir.mkdir(parents=True, exist_ok=True)
     voice_end = float(words_data.get("end") or 10.0)
 
-    # 1. Cek statis anti-teks-terbalik pada kode 3D
-    text_issues = check_flipped_text_lint(story_dir, sync_paths)
-    if text_issues:
-        return 1, "TERDETEKSI POTENSI TEKS TERBALIK:\n" + "\n".join(text_issues)
-
-    # 6 titik sampel sepanjang durasi (tangkap putih di awal, tengah, maupun penutup)
-    sample_points = (
-        (0.03, "awal 3%"),
-        (0.18, "awal-tengah 18%"),
-        (0.38, "tengah 38%"),
-        (0.58, "tengah 58%"),
-        (0.78, "akhir-tengah 78%"),
-        (0.94, "penutup 94%"),
-    )
+    # 1. Lint statis anti-teks-terbalik & anti-fog-putih-rapat
+    lint_issues = check_visual_code_lint(story_dir, sync_paths)
+    if lint_issues:
+        return 1, "TERDETEKSI MASALAH KODE VISUAL:\n" + "\n".join(lint_issues)
 
     if engine == "stickman3d":
         cmd = (
@@ -1266,17 +1410,18 @@ def run_validation(
         if res.returncode != 0:
             return res.returncode, res.stdout or ""
 
-        print("Menjalankan inspeksi visual anti-layar-putih (6 titik dari awal hingga penutup)...", flush=True)
+        issues: list[str] = scan_generated_stills(outdir)
         info = probe_stickman_info(story_dir, words_data, scale=0.25)
         tf, r_fps = int(info["frames"]), float(info["fps"])
         dur_scene = tf / r_fps
-        issues: list[str] = []
         if dur_scene < voice_end - 2.0:
             issues.append(f"DURASI KURANG: Adegan hanya {dur_scene:.1f}s padahal audio {voice_end:.1f}s.")
-        for pct, lbl in sample_points:
-            f_idx = max(0, min(max(0, tf - 2), int(tf * pct)))
-            f_end = min(tf - 1, f_idx + 1)
-            chk_name = f"_chk_{int(pct * 100)}.mp4"
+
+        sample_points = collect_stickman_sample_frames(info, tf, r_fps)
+        print(f"Menjalankan inspeksi visual rapat anti-kedipan-putih ({len(sample_points)} titik x 3 frame)...", flush=True)
+        for idx_pt, (f_idx, lbl) in enumerate(sample_points):
+            f_end = min(tf - 1, f_idx + 2)
+            chk_name = f"_chk_{idx_pt:02d}.mp4"
             r_chk = run_cmd([
                 sys.executable, "-u", "scripts/render.py", story_name,
                 "--video", chk_name, "--frames", f"{f_idx}-{f_end}",
@@ -1284,12 +1429,12 @@ def run_validation(
             ], check=False)
             chk_path = outdir / chk_name
             if r_chk.returncode != 0 or not chk_path.exists():
-                issues.append(f"Gagal render titik {lbl} (t={f_idx / r_fps:.1f}s): {(r_chk.stdout or '')[-400:]}")
+                issues.append(f"Gagal render {lbl} (t={f_idx / r_fps:.1f}s): {(r_chk.stdout or '')[-400:]}")
             else:
-                is_bad, detail = inspect_media_blank(chk_path)
-                print(f"  Cek {lbl} (t={f_idx / r_fps:.1f}s / frame {f_idx}): {detail}", flush=True)
+                is_bad, detail = inspect_media_frames_blank(chk_path, max_frames=3)
+                print(f"  Cek {lbl} (t={f_idx / r_fps:.1f}s / f={f_idx}-{f_end}): {detail}", flush=True)
                 if is_bad:
-                    issues.append(f"Titik {lbl} (detik ke-{f_idx / r_fps:.1f}s / frame {f_idx}): {detail}")
+                    issues.append(f"{lbl} (detik ke-{f_idx / r_fps:.1f}s / frame {f_idx}-{f_end}): {detail}")
             chk_path.unlink(missing_ok=True)
         if issues:
             return 1, "INSPEKSI VISUAL GAGAL:\n" + "\n".join(issues)
@@ -1309,7 +1454,7 @@ def run_validation(
                 return r_cek.returncode, "\n".join(logs)
         entry, comp = detect_remotion_meta(adapter)
         issues = []
-        for pct, lbl in ((0.03, "awal 3%"), (0.35, "tengah 35%"), (0.68, "tengah 68%"), (0.94, "penutup 94%")):
+        for pct in (0.03, 0.20, 0.40, 0.60, 0.80, 0.95):
             f_idx = max(0, min(total_frames - 1, int(total_frames * pct)))
             png = outdir / f"_chk_{int(pct * 100)}.png"
             cmd = ["npx", "remotion", "still", entry, comp, str(png), f"--frame={f_idx}", "--gl=swangle"]
@@ -1319,33 +1464,34 @@ def run_validation(
             logs.append(r_still.stdout or "")
             if r_still.returncode != 0 or not png.exists():
                 return r_still.returncode or 1, "\n".join(logs)
-            is_bad, detail = inspect_media_blank(png)
-            print(f"  Cek {lbl} (frame {f_idx}): {detail}", flush=True)
+            is_bad, detail = inspect_media_frames_blank(png, max_frames=1)
+            print(f"  Cek {int(pct * 100)}% (frame {f_idx}): {detail}", flush=True)
             if is_bad:
-                issues.append(f"Titik {lbl} (frame {f_idx}): {detail}")
+                issues.append(f"Titik {int(pct * 100)}% (frame {f_idx}): {detail}")
             png.unlink(missing_ok=True)
         if issues:
             return 1, "INSPEKSI VISUAL GAGAL:\n" + "\n".join(issues)
         return 0, "\n".join(logs)
 
-    if engine in ("threejs", "blender", "python"):
+    if engine == "threejs":
+        return validate_threejs_samples(story_dir, fps, total_frames, width, height)
+
+    if engine in ("blender", "python"):
         issues = []
-        for pct, lbl in ((0.03, "awal 3%"), (0.45, "tengah 45%"), (0.94, "penutup 94%")):
+        for pct in (0.03, 0.28, 0.55, 0.78, 0.95):
             f_idx = max(0, min(total_frames - 1, int(total_frames * pct)))
             test_mp4 = outdir / f"_val_{int(pct * 100)}.mp4"
-            if engine == "threejs":
-                rc, log = render_threejs_range(story_dir, f_idx, f_idx, fps, total_frames, max(240, width // 2), max(240, height // 2), test_mp4)
-            elif engine == "blender":
+            if engine == "blender":
                 rc, log = render_blender_range(story_dir, f_idx, f_idx, fps, total_frames, max(240, width // 2), max(240, height // 2), test_mp4)
             else:
                 rc, log = render_python_range(story_dir, f_idx, f_idx, fps, total_frames, width, height, test_mp4)
             if rc != 0:
                 test_mp4.unlink(missing_ok=True)
                 return rc, log
-            is_bad, detail = inspect_media_blank(test_mp4)
-            print(f"  Cek {lbl} (frame {f_idx}): {detail}", flush=True)
+            is_bad, detail = inspect_media_frames_blank(test_mp4, max_frames=1)
+            print(f"  Cek {int(pct * 100)}% (frame {f_idx}): {detail}", flush=True)
             if is_bad:
-                issues.append(f"Titik {lbl} (frame {f_idx}): {detail}")
+                issues.append(f"Titik {int(pct * 100)}% (frame {f_idx}): {detail}")
             test_mp4.unlink(missing_ok=True)
         if issues:
             return 1, "INSPEKSI VISUAL GAGAL:\n" + "\n".join(issues)
@@ -1598,12 +1744,12 @@ def run_prepare() -> None:
 
     check_status, last_check_log = "BELUM DICEK", ""
     for attempt in range(max_revisi + 1):
-        print(f"=== Validasi + Cek Anti-Layar-Putih [{engine}/{mode_validasi}] (Percobaan {attempt + 1}/{max_revisi + 1}) ===", flush=True)
+        print(f"=== Validasi + Audit Visual Rapat [{engine}/{mode_validasi}] (Percobaan {attempt + 1}/{max_revisi + 1}) ===", flush=True)
         rc, last_check_log = run_validation(
             adapter, story_name, story_dir, sync_paths, mode_validasi, props_path, fps_input, width, height, total_frames_est, words_data
         )
         if rc == 0:
-            check_status = f"PASS + Visual 6-Titik OK ({mode_validasi})"
+            check_status = f"PASS + Audit Visual Rapat OK ({mode_validasi})"
             break
         check_status = f"WARN (code {rc})"
         if attempt < max_revisi:
@@ -1764,7 +1910,7 @@ def run_merge() -> None:
         f"- **Server Paralel:** {len(part_files)} runner",
         f"- **Total Frame:** {plan['total_frames']} frame ({duration:.2f} detik @ {plan['fps']} fps)",
         f"- **Sinkronisasi Suara:** `{words_src}`",
-        f"- **Validasi & Cek Visual:** {plan.get('check_status', '-')}",
+        f"- **Validasi & Audit Visual:** {plan.get('check_status', '-')}",
         f"- **Video Final:** `{story_name}.mp4` langsung tersedia di **GitHub Releases** (tanpa ZIP)",
         "",
         "### Naskah Bertag (TTS)", "```text", naskah_tts, "```",
