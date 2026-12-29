@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Pipeline paralel 20 server Universal: stickman-3d, Remotion (+Three.js), Three.js, Blender, Python."""
+"""Pipeline paralel 20 server Universal + Inspeksi Anti-Layar-Putih (6 Titik) + Anti-Teks-Terbalik."""
 
 from __future__ import annotations
 
@@ -651,19 +651,17 @@ def extract_engine_exports() -> str:
         for p in sorted(d.rglob("*.ts")) + sorted(d.rglob("*.tsx")):
             rel_no_ext = p.relative_to(d).with_suffix("").as_posix()
             mod_name = f"{alias}/{rel_no_ext}"
-            txt = p.read_text(encoding="utf-8", errors="ignore")
-            sigs = []
-            for ln in txt.splitlines():
-                st = ln.strip()
-                if st.startswith("export "):
-                    sigs.append(st[:150])
+            sigs = [
+                ln.strip()[:150]
+                for ln in p.read_text(encoding="utf-8", errors="ignore").splitlines()
+                if ln.strip().startswith("export ")
+            ]
             if sigs:
                 lines.append(f"[{mod_name}]\n  " + "\n  ".join(sigs[:25]))
     return "\n".join(lines)[:20000]
 
 
 def build_skill_context(adapter: dict, current_story_dir: Path | None = None) -> tuple[str, str]:
-    """Memindai SKILL.md, references/*.md, contoh proyek asli (bukan proyek baru), export engine, & aset."""
     chunks: list[str] = []
     budget = 140000
 
@@ -678,7 +676,6 @@ def build_skill_context(adapter: dict, current_story_dir: Path | None = None) ->
     if (ROOT / "SKILL.md").exists():
         add_chunk("SKILL.md", (ROOT / "SKILL.md").read_text(encoding="utf-8", errors="ignore"), 25000)
 
-    # Prioritaskan contoh proyek asli yang sudah punya file kode (lewati current_story_dir)
     sample_files: list[Path] = []
     cur_res = current_story_dir.resolve() if current_story_dir else None
     code_exts = ("*.ts", "*.tsx", "*.js", "*.html", "*.py")
@@ -690,12 +687,9 @@ def build_skill_context(adapter: dict, current_story_dir: Path | None = None) ->
             d for d in sorted(base_p.iterdir())
             if d.is_dir() and not d.name.startswith(".") and (cur_res is None or d.resolve() != cur_res)
         ]
-        # Utamakan mulai-dunia jika ada
         subs.sort(key=lambda d: (0 if d.name == "mulai-dunia" else 1, d.name))
         for cand_dir in subs:
-            found = []
-            for ext in code_exts:
-                found.extend(sorted(cand_dir.glob(ext)))
+            found = [f for ext in code_exts for f in sorted(cand_dir.glob(ext))]
             if found:
                 sample_files = found
                 print(f"Memuat contoh referensi dari: {cand_dir.relative_to(ROOT).as_posix()} ({len(found)} file)", flush=True)
@@ -703,15 +697,13 @@ def build_skill_context(adapter: dict, current_story_dir: Path | None = None) ->
         if sample_files:
             break
     if not sample_files and (ROOT / "src").exists():
-        for ext in ("*.tsx", "*.ts", "*.js"):
-            sample_files.extend(sorted((ROOT / "src").glob(ext))[:4])
+        sample_files = [f for ext in ("*.tsx", "*.ts", "*.js") for f in sorted((ROOT / "src").glob(ext))[:4]]
     if not sample_files and (ROOT / "index.html").exists():
         sample_files.append(ROOT / "index.html")
     for sp in sample_files[:6]:
         if sp.name != "auto_studio.py":
             add_chunk(f"CONTOH KERJA ASLI {sp.relative_to(ROOT).as_posix()}", sp.read_text(encoding="utf-8", errors="ignore"), 12000)
 
-    # Daftar export asli modul engine/src
     exports_summary = extract_engine_exports()
     if exports_summary:
         add_chunk("EXPORT ASLI MODUL ENGINE (WAJIB IKUTI PERSIS, DILARANG MENEBAK)", exports_summary, 20000)
@@ -754,11 +746,10 @@ PANDUAN SKILL:
 {ref_txt}
 
 TUGAS:
-Berdasarkan ide cerita di bawah, buatlah:
-1. `slug_cerita`: Nama folder singkat 2-4 kata huruf kecil tanpa spasi pakai tanda hubung (misal: `timun-mas-sakti`).
+1. `slug_cerita`: Nama folder singkat 2-4 kata huruf kecil tanpa spasi pakai tanda hubung.
 2. `naskah_tts`: Naskah lengkap Bahasa Indonesia natural (target WAJIB sekitar {target_dur} detik, sekitar {min_w}-{max_w} kata termasuk jeda) dilengkapi tag ekspresi/jeda dalam kurung siku bahasa Inggris, misal: [warmly], [softly], [curious], [nervous], [excited], [sigh], [chuckle], [short pause], [pause], [whispering]. Jangan taruh angka timestamp di dalam naskah_tts.
-3. `naskah_bersih`: Teks yang SAMA PERSIS kata per kata dengan `naskah_tts`, tetapi SEMUA tag [...] dihapus.
-4. `timestamp_srt`: Timestamp SRT standar (HH:MM:SS,mmm --> HH:MM:SS,mmm) untuk seluruh kalimat `naskah_bersih` dengan total durasi mendekati {target_dur} detik.
+3. `naskah_bersih`: Teks SAMA PERSIS kata per kata dengan `naskah_tts`, semua tag [...] dihapus.
+4. `timestamp_srt`: Timestamp SRT standar untuk seluruh kalimat `naskah_bersih` dengan total durasi mendekati {target_dur} detik.
 5. `arahan_gaya_tts`: Instruksi singkat 1 kalimat bahasa Inggris untuk gaya baca TTS.
 
 IDE CERITA: {idea}
@@ -791,8 +782,7 @@ Kembalikan HANYA JSON valid:
 
 
 def generate_auto_timestamp_for_script(client, types, text_model: str, naskah_bersih: str) -> dict:
-    prompt = f"""Buat nama folder singkat dan timestamp SRT otomatis mengikuti panjang alami naskah Bahasa Indonesia berikut.
-Tempo bicara natural ~2.5 kata/detik ditambah jeda singkat di koma/titik. Jangan mengubah kata-kata naskah.
+    prompt = f"""Buat nama folder singkat dan timestamp SRT otomatis mengikuti panjang alami naskah Bahasa Indonesia berikut. Jangan mengubah kata-kata naskah.
 
 NASKAH:
 {naskah_bersih}
@@ -817,6 +807,24 @@ Kembalikan HANYA JSON valid:
     return {"slug_cerita": "", "timestamp_srt": words_json_to_srt(estimate_words_json(naskah_bersih))}
 
 
+def build_anti_bug_visual_rules(voice_end: float) -> str:
+    return (
+        "ATURAN WAJIB ANTI-LAYAR-PUTIH & ANTI-TEKS-TERBALIK (WAJIB PATUHI 100%):\n"
+        f"1. CAKUPAN DURASI PENUH: Adegan/shot WAJIB terisi terus-menerus dari detik 0 sampai t={voice_end:.2f} detik (awal, tengah, dan penutup). DILARANG berhenti sebelum audio selesai.\n"
+        "2. ANTI LAYAR PUTIH / OVEREXPOSED:\n"
+        "   - JANGAN menumpuk banyak lampu terang atau memakai intensitas cahaya berlebihan yang membakar layar menjadi putih.\n"
+        "   - JANGAN memakai kabut (Fog / FogExp2) berwarna putih/terang atau jarak fog terlalu dekat dengan kamera.\n"
+        "   - PASTIKAN setiap lokasi (babak awal, tengah, maupun akhir) memiliki lantai, dinding/latar 3D berwarna kontras, serta batas ruangan jelas.\n"
+        "   - PASTIKAN setiap koordinat kamera & arah pandang (lookAt) berada DI DALAM area dunia yang dibangun dengan jarak aman dari dinding/langit-langit (jangan pernah menembus dinding putih atau mengarah ke ruang kosong di luar panggung).\n"
+        "3. ANTI TEKS TERBALIK / CERMIN DI DALAM 3D (papan nama, layar monitor, poster, dokumen, plakat):\n"
+        "   - Pada semua mesh yang menampilkan teks (`CanvasTexture`), WAJIB gunakan `side: THREE.FrontSide` (JANGAN pakai `THREE.DoubleSide` agar teks tidak pernah terbaca terbalik dari belakang). Pasang panel belakang padat di balik layar/papan.\n"
+        "   - Arahkan sisi depan lokal (`+Z`) mesh teks menghadap langsung ke arah kamera pada shot tempat teks itu tampil, sehingga tulisan terbaca normal dari kiri ke kanan.\n"
+        "   - DILARANG keras memberi skala negatif (`scale.x < 0` / `scale.y < 0`), `texture.repeat.x < 0`, atau `ctx.scale(-1, 1)` pada objek/grup yang berisi teks.\n"
+        "   - DILARANG mengatur `texture.flipY = false` pada `THREE.CanvasTexture` (biarkan default `true` agar teks tidak terbalik vertikal/jungkir balik).\n"
+        "   - Jika memasang teks di permukaan kotak (`BoxGeometry`), tempelkan sebagai `PlaneGeometry` terpisah 0.01–0.02 unit di sisi depan kotak yang menghadap kamera."
+    )
+
+
 def generate_story_code(
     client, types, text_model: str, adapter: dict, story_dir: Path,
     words_data: dict, visual_note: str, orientasi: str, gaya_visual: str,
@@ -824,13 +832,16 @@ def generate_story_code(
 ) -> dict[str, str]:
     engine = adapter["engine"]
     rel_dir = story_dir.relative_to(ROOT).as_posix()
+    voice_end = float(words_data.get("end") or 30.0)
+    anti_bug_rules = build_anti_bug_visual_rules(voice_end)
 
     if engine == "stickman3d":
         engine_rules = (
             "- Wajib menghasilkan minimal `story.ts` (boleh tambah `dunia.ts` dan `suara.py`) di dalam folder proyek.\n"
             "- HANYA import nama yang benar-benar ada di bagian EXPORT ASLI MODUL ENGINE dan CONTOH KERJA ASLI.\n"
             "- JANGAN pernah mengisi `map`/`normalMap`/`roughnessMap`/`bumpMap`/`aoMap` Three.js dengan Material, string, atau undefined.\n"
-            "- Jika memakai `effects` pada shot, pastikan `kind`/`type` memakai nama valid (`boom`, `smoke`, `fire`, `splash`, `debris`, `impact`, `dust`, `lines`) persis seperti di contoh/engine.\n"
+            "- Jika memakai `effects` pada shot, pastikan memakai nama valid (`boom`, `smoke`, `fire`, `splash`, `debris`, `impact`, `dust`, `lines`).\n"
+            "- Jaga agar `dunia.ts` tetap rapi & ringkas memakai helper berulang sehingga `story.ts` punya cukup ruang untuk menuliskan SEMUA shot dari awal hingga akhir cerita tanpa terpotong.\n"
             "- Patuhi Quality Gate di `SKILL.md` (wide shot <= 15%, close/medium/insert >= 65%, objek kunci `thing`, nama `sfx` valid)."
         )
     elif engine == "remotion":
@@ -838,46 +849,28 @@ def generate_story_code(
         engine_rules = (
             f"- Proyek memakai Remotion / Three.js+Remotion (entry: `{entry}`, composition target: `{comp}`, "
             f"resolusi: {width}x{height}, FPS: {fps}, total_frames: {total_frames}).\n"
-            f"- Tulis file animasi sesuai struktur `SKILL.md` / contoh repo (boleh memakai path relatif dari root seperti `src/...` atau `{rel_dir}/...`).\n"
-            f"- Pastikan komposisi `{comp}` memiliki `durationInFrames={total_frames}`, `fps={fps}`, `width={width}`, `height={height}` (atau baca dari props `render_props.json`).\n"
+            f"- Tulis file animasi sesuai struktur `SKILL.md` / contoh repo.\n"
+            f"- Pastikan komposisi `{comp}` memiliki `durationInFrames={total_frames}`, `fps={fps}`, `width={width}`, `height={height}`.\n"
             "- Pastikan tidak ada error TypeScript, semua tekstur/material Three.js valid, dan adegan/subtitle selaras dengan `words.json`."
         )
     elif engine == "threejs":
         engine_rules = (
-            f"- Wajib menghasilkan `index.html` (boleh pisah `style.css` dan `app.js`) di dalam folder proyek `{rel_dir}`.\n"
-            f"- Ukuran kanvas penuh layar (`width: 100vw; height: 100vh; margin: 0; overflow: hidden`) untuk viewport {width}x{height}.\n"
-            "- KONTRAK RENDER PARALEL WAJIB (untuk 20 server Playwright):\n"
-            "  1. Jangan andalkan `requestAnimationFrame` saja untuk animasi. Sediakan fungsi global deterministik:\n"
-            "     `window.__STUDIO_RENDER = async (frame, fps, totalFrames) => { ... };`\n"
-            "  2. Saat `__STUDIO_RENDER(frame, fps, totalFrames)` dipanggil, hitung waktu `const t = frame / fps;`, "
-            "perbarui semua posisi/rotasi karakter, kamera, pencahayaan, efek, dan subtitle sesuai `t` (sinkron dengan `words.json`), lalu panggil `renderer.render(scene, camera)`.\n"
-            "  3. Jika perlu memuat modul/aset async (Three.js dari CDN esm.sh/jsdelivr atau lokal), set `window.__STUDIO_READY = Promise.resolve(...)` setelah scene siap.\n"
-            "  4. JANGAN pakai `MeshStandardMaterial` atau string sebagai `map`/`normalMap`."
+            f"- Wajib menghasilkan `index.html` (boleh pisah `style.css` dan `app.js`) di dalam `{rel_dir}` untuk viewport {width}x{height}.\n"
+            "- Sediakan fungsi deterministik global: `window.__STUDIO_RENDER = async (frame, fps, totalFrames) => { ... };` dan opsional `window.__STUDIO_READY`.\n"
+            "- Perbarui seluruh objek, kamera, dan subtitle berdasarkan `const t = frame / fps` secara penuh sampai akhir audio."
         )
     elif engine == "blender":
         engine_rules = (
-            f"- Wajib menghasilkan `scene.py` (skrip Python `bpy` lengkap) di dalam folder proyek `{rel_dir}`.\n"
-            "- KONTRAK RENDER PARALEL WAJIB (Blender headless 20 server):\n"
-            "  1. Baca argumen setelah `--` dengan `argparse`: `--start` (int), `--end` (int), `--fps` (int), "
-            "`--width` (int), `--height` (int), `--total-frames` (int), `--words` (path JSON), `--out-dir` (path folder PNG).\n"
-            "  2. Bersihkan scene default, bangun dunia 3D, karakter, pencahayaan, kamera, dan seluruh keyframe animasi secara deterministik mengikuti timestamp di `--words`.\n"
-            "  3. Atur render headless aman di Ubuntu CPU:\n"
-            "     - Pakai `CYCLES` CPU (`scene.render.engine = 'CYCLES'`, `scene.cycles.device = 'CPU'`, `scene.cycles.samples = 16`, `scene.cycles.use_denoising = True`) "
-            "ATAU jika `SKILL.md` meminta EEVEE, cek dulu apakah `'BLENDER_EEVEE_NEXT'` ada di enum sebelum set, jika tidak pakai `'BLENDER_EEVEE'`.\n"
-            "     - Set `scene.render.resolution_x = args.width`, `scene.render.resolution_y = args.height`, `scene.render.fps = args.fps`, "
-            "`scene.frame_start = args.start`, `scene.frame_end = args.end`, `scene.render.image_settings.file_format = 'PNG'`, "
-            "`scene.render.filepath = os.path.join(args.out_dir, 'frame_####.png')`.\n"
-            "  4. Panggil `bpy.ops.render.render(animation=True)` di akhir skrip."
+            f"- Wajib menghasilkan `scene.py` (`bpy`) di dalam `{rel_dir}`.\n"
+            "- Baca argumen CLI setelah `--`: `--start`, `--end`, `--fps`, `--width`, `--height`, `--total-frames`, `--words`, `--out-dir`.\n"
+            "- Pakai `CYCLES` CPU (`samples = 16`, `use_denoising = True`), simpan PNG ke `os.path.join(args.out_dir, 'frame_####.png')`, lalu `bpy.ops.render.render(animation=True)`.\n"
+            "- Untuk objek teks 3D (`FONT` curve), pastikan menghadap kamera di sisi depan (+Z/rotasi benar) agar tidak terbaca cermin."
         )
     elif engine == "python":
         engine_rules = (
-            f"- Wajib menghasilkan `animate.py` di dalam folder proyek `{rel_dir}` mengikuti gaya dan library di `SKILL.md` (Pillow / Matplotlib / OpenCV / Manim / MoviePy).\n"
-            "- KONTRAK RENDER PARALEL WAJIB (20 server):\n"
-            "  1. Terima argumen CLI: `--start` (int, inklusif), `--end` (int, inklusif), `--fps` (int), "
-            "`--width` (int), `--height` (int), `--total-frames` (int), `--words` (path JSON), `--out` (path file .mp4).\n"
-            "  2. Render frame dari `args.start` sampai `args.end` secara deterministik (`t = frame / args.fps`, sinkron dengan data `words.json`, tampilkan subtitle bersih bila sesuai skill).\n"
-            "  3. Tulis hasilnya langsung ke `--out` sebagai MP4 H.264 (`yuv420p`) tanpa audio (misal lewat pipa `ffmpeg` `-f rawvideo -pix_fmt rgb24 -s WxH -r fps -i - -c:v libx264 -pix_fmt yuv420p -crf 17 out.mp4`, atau `imageio`).\n"
-            "  4. Pastikan memakai font yang pasti ada di Ubuntu (misal DejaVuSans) atau fallback `ImageFont.load_default()` agar tidak pernah crash `OSError: cannot open resource`."
+            f"- Wajib menghasilkan `animate.py` di dalam `{rel_dir}`.\n"
+            "- Terima argumen CLI: `--start`, `--end`, `--fps`, `--width`, `--height`, `--total-frames`, `--words`, `--out`.\n"
+            "- Tulis MP4 H.264 (`yuv420p`) tanpa audio ke `--out`; pakai font Ubuntu (DejaVuSans) atau fallback `ImageFont.load_default()`."
         )
     else:
         engine_rules = f"- Ikuti persis struktur file dan konvensi pada `SKILL.md` (folder proyek aktif: `{rel_dir}`)."
@@ -888,13 +881,15 @@ def generate_story_code(
 
 === PROYEK BARU: {rel_dir} (Adapter: {engine}) ===
 SPESIFIKASI RENDER:
-- Resolusi: {width}x{height} | FPS: {fps} | Total Frame: {total_frames} (frame 0 sampai {total_frames - 1})
+- Resolusi: {width}x{height} | FPS: {fps} | Total Frame: {total_frames} | Durasi Audio: {voice_end:.2f} detik
 - Orientasi: {orientasi}
 - Gaya Visual: {gaya_visual or "(ikuti panduan SKILL.md)"}
 - Catatan Visual: {visual_note or "(bebas, buat sinematik, padat detail, dan sesuai cerita)"}
 
 WORDS.JSON FINAL (sinkron dengan dubbing):
 {json.dumps(words_data, ensure_ascii=False, indent=1)}
+
+{anti_bug_rules}
 
 ATURAN ADAPTER ({engine}):
 {engine_rules}
@@ -983,14 +978,20 @@ def fix_story_code(
         if p.exists():
             current_files[rel] = p.read_text(encoding="utf-8", errors="ignore")
 
-    prompt = f"""Kode animasi di bawah gagal saat validasi/build/render.
-Perbaiki SEMUA error berikut tanpa merusak kontrak render paralel dan `words.json`.
-Pastikan setiap import dan properti (seperti `effects`, `sfx`, material Three.js) sesuai 100% dengan EXPORT ASLI MODUL ENGINE di bawah.
+    prompt = f"""Kode animasi di bawah gagal saat validasi/build atau terdeteksi MASALAH VISUAL (LAYAR PUTIH / DATAR / TEKS TERBALIK).
+Perbaiki SEMUA error dan masalah visual berikut secara tuntas:
+- Jika ada error import/properti: ikuti persis EXPORT ASLI MODUL ENGINE.
+- Jika terdeteksi LAYAR PUTIH / OVEREXPOSED / DATAR SATU WARNA pada titik waktu tertentu (misal awal 3%, 18%, atau akhir 94%):
+  1. Cek shot yang aktif pada detik tersebut di `story.ts` dan lokasi panggungnya di `dunia.ts`!
+  2. Pastikan koordinat kamera dan target `lookAt` berada DI DALAM ruangan/area yang dibangun (tidak di luar batas panggung, tidak menembus tembok putih, tidak mengarah ke langit kosong).
+  3. Turunkan intensitas cahaya bila terlalu silau dan pastikan kabut (`fog`) tidak berwarna putih dekat kamera.
+  4. Jika durasi adegan lebih pendek dari `words.json` (`end={words_data.get('end')}s`), lengkapi shot sampai menutup seluruh durasi audio.
+- Jika terdeteksi potensi TEKS TERBALIK: hapus `flipY = false` pada `CanvasTexture`, hapus `ctx.scale(-1, ...)`, pakai `side: THREE.FrontSide` + panel belakang, dan hadapkan sisi depan `+Z` objek teks langsung ke kamera.
 
 EXPORT ASLI MODUL ENGINE:
 {exports_summary[:18000]}
 
-ERROR / LAPORAN:
+ERROR / LAPORAN INSPEKSI VISUAL:
 {error_log[-8000:]}
 
 WORDS.JSON:
@@ -1006,7 +1007,7 @@ Kembalikan HANYA JSON valid berisi seluruh file lengkap yang diperbaiki:
   }}
 }}
 """
-    print(f"Mengirim laporan error ke {ACTIVE_MODELS.get('text') or text_model} untuk perbaikan otomatis...", flush=True)
+    print(f"Mengirim laporan error/inspeksi ke {ACTIVE_MODELS.get('text') or text_model} untuk perbaikan otomatis...", flush=True)
     resp = generate_with_fallback(
         client, text_model, prompt,
         types.GenerateContentConfig(response_mime_type="application/json", temperature=0.2),
@@ -1014,6 +1015,84 @@ Kembalikan HANYA JSON valid berisi seluruh file lengkap yang diperbaiki:
     )
     parsed = extract_json(resp.text)
     return parsed.get("files") if isinstance(parsed.get("files"), dict) else parsed
+
+
+# --- Detektor Anti-Layar-Putih & Anti-Teks-Terbalik (Tanpa Pillow, Cukup FFmpeg + NumPy) ---
+
+def inspect_media_blank(media_path: Path) -> tuple[bool, str]:
+    import numpy as np
+
+    w, h = 160, 160
+    r = subprocess.run(
+        [
+            "ffmpeg", "-v", "error", "-i", str(media_path),
+            "-vframes", "1", "-vf", f"scale={w}:{h}",
+            "-f", "rawvideo", "-pix_fmt", "rgb24", "-",
+        ],
+        capture_output=True, check=False,
+    )
+    expected = w * h * 3
+    if r.returncode != 0 or len(r.stdout) < expected:
+        return True, "Gagal membaca frame pemeriksaan dari hasil render"
+
+    arr = np.frombuffer(r.stdout[:expected], dtype=np.uint8).reshape((h, w, 3)).astype(np.float32)
+    # Potong pinggir 10% (vignette) dan bawah 40% (area subtitle) agar fokus pada kanvas 3D
+    crop = arr[16:96, 16:144, :]
+    white_ratio = float(np.mean((crop[:, :, 0] > 230) & (crop[:, :, 1] > 230) & (crop[:, :, 2] > 230)))
+    black_ratio = float(np.mean((crop[:, :, 0] < 12) & (crop[:, :, 1] < 12) & (crop[:, :, 2] < 12)))
+    std_val = float(np.std(crop))
+    mr, mg, mb = float(crop[:, :, 0].mean()), float(crop[:, :, 1].mean()), float(crop[:, :, 2].mean())
+
+    if white_ratio >= 0.80 or (white_ratio >= 0.65 and std_val < 12.0):
+        return True, f"LAYAR PUTIH/OVEREXPOSED (putih={white_ratio * 100:.1f}%, std={std_val:.1f}, RGB={mr:.0f},{mg:.0f},{mb:.0f})"
+    if black_ratio >= 0.95 and std_val < 4.0:
+        return True, f"LAYAR HITAM POLOS (hitam={black_ratio * 100:.1f}%, std={std_val:.1f})"
+    if std_val < 4.5:
+        return True, f"LAYAR DATAR SATU WARNA / MENTOK DINDING (std={std_val:.1f}, RGB={mr:.0f},{mg:.0f},{mb:.0f})"
+    return False, f"OK (putih={white_ratio * 100:.1f}%, std={std_val:.1f}, RGB={mr:.0f},{mg:.0f},{mb:.0f})"
+
+
+def check_flipped_text_lint(story_dir: Path, sync_paths: list[str]) -> list[str]:
+    issues: list[str] = []
+    targets = [p for ext in ("*.ts", "*.tsx", "*.js") for p in sorted(story_dir.glob(ext))]
+    targets += [ROOT / rel for rel in sync_paths if (ROOT / rel).exists() and rel.endswith((".ts", ".tsx", ".js"))]
+    for p in targets:
+        txt = p.read_text(encoding="utf-8", errors="ignore")
+        if "CanvasTexture" not in txt and "fillText" not in txt:
+            continue
+        if re.search(r"\.flipY\s*=\s*false", txt):
+            issues.append(f"{p.name}: ditemukan `.flipY = false` bersama CanvasTexture/fillText (membuat teks terbalik vertikal).")
+        if re.search(r"\.scale\(\s*-\s*1\s*,", txt):
+            issues.append(f"{p.name}: ditemukan `ctx.scale(-1, ...)` bersama teks canvas (membuat teks terbalik cermin).")
+    return issues
+
+
+def probe_stickman_info(story_dir: Path, words_data: dict, scale: float) -> dict:
+    sys.path.insert(0, str(ROOT / "scripts"))
+    sys.path.insert(0, str(ROOT / "hp"))
+    import hp
+    import render
+    from playwright.sync_api import sync_playwright
+
+    outdir = story_dir / "out"
+    outdir.mkdir(parents=True, exist_ok=True)
+    w, h = int(round(1080 * scale / 2)) * 2, int(round(1920 * scale / 2)) * 2
+    html = render.bundle(story_dir, outdir)
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), functools.partial(render._Quiet, directory=str(html.parent)))
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    flags = ["--ignore-gpu-blocklist", "--enable-gpu-rasterization", "--disable-gpu-vsync"] + hp.opsi_chrome()
+    try:
+        with sync_playwright() as pw:
+            browser = pw.chromium.launch(headless=True, args=flags, executable_path=os.environ.get("CHROME") or hp.chrome())
+            try:
+                page = browser.new_page(viewport={"width": 400, "height": 700})
+                page.goto(f"{LOCAL_HOST}:{srv.server_address[1]}/{html.name}")
+                opts = {"width": w, "height": h, "ringan": hp.LINUX, "words": words_data["words"], "voiceEnd": words_data["end"]}
+                return page.evaluate("async o => { await C.ready; return C.init(o); }", opts)
+            finally:
+                browser.close()
+    finally:
+        srv.shutdown()
 
 
 class _QuietHandler(http.server.SimpleHTTPRequestHandler):
@@ -1060,10 +1139,7 @@ def render_threejs_range(
 
                 assert ff.stdin is not None
                 for frame in range(start, end + 1):
-                    page.evaluate(
-                        "async ([f, r, t]) => { await window.__STUDIO_RENDER(f, r, t); }",
-                        [frame, fps, total_frames],
-                    )
+                    page.evaluate("async ([f, r, t]) => { await window.__STUDIO_RENDER(f, r, t); }", [frame, fps, total_frames])
                     ff.stdin.write(page.screenshot(type="jpeg", quality=92))
             finally:
                 browser.close()
@@ -1157,12 +1233,28 @@ def render_python_range(
 
 
 def run_validation(
-    adapter: dict, story_name: str, story_dir: Path, mode_validasi: str,
-    props_path: Path | None, fps: int, width: int, height: int, total_frames: int
+    adapter: dict, story_name: str, story_dir: Path, sync_paths: list[str], mode_validasi: str,
+    props_path: Path | None, fps: int, width: int, height: int, total_frames: int, words_data: dict
 ) -> tuple[int, str]:
     engine = adapter["engine"]
     outdir = story_dir / "out"
     outdir.mkdir(parents=True, exist_ok=True)
+    voice_end = float(words_data.get("end") or 10.0)
+
+    # 1. Cek statis anti-teks-terbalik pada kode 3D
+    text_issues = check_flipped_text_lint(story_dir, sync_paths)
+    if text_issues:
+        return 1, "TERDETEKSI POTENSI TEKS TERBALIK:\n" + "\n".join(text_issues)
+
+    # 6 titik sampel sepanjang durasi (tangkap putih di awal, tengah, maupun penutup)
+    sample_points = (
+        (0.03, "awal 3%"),
+        (0.18, "awal-tengah 18%"),
+        (0.38, "tengah 38%"),
+        (0.58, "tengah 58%"),
+        (0.78, "akhir-tengah 78%"),
+        (0.94, "penutup 94%"),
+    )
 
     if engine == "stickman3d":
         cmd = (
@@ -1171,7 +1263,37 @@ def run_validation(
             else [sys.executable, "-u", "scripts/render.py", story_name, "--stills", "--quick", "--scale", "0.25"]
         )
         res = run_cmd(cmd, check=False)
-        return res.returncode, res.stdout or ""
+        if res.returncode != 0:
+            return res.returncode, res.stdout or ""
+
+        print("Menjalankan inspeksi visual anti-layar-putih (6 titik dari awal hingga penutup)...", flush=True)
+        info = probe_stickman_info(story_dir, words_data, scale=0.25)
+        tf, r_fps = int(info["frames"]), float(info["fps"])
+        dur_scene = tf / r_fps
+        issues: list[str] = []
+        if dur_scene < voice_end - 2.0:
+            issues.append(f"DURASI KURANG: Adegan hanya {dur_scene:.1f}s padahal audio {voice_end:.1f}s.")
+        for pct, lbl in sample_points:
+            f_idx = max(0, min(max(0, tf - 2), int(tf * pct)))
+            f_end = min(tf - 1, f_idx + 1)
+            chk_name = f"_chk_{int(pct * 100)}.mp4"
+            r_chk = run_cmd([
+                sys.executable, "-u", "scripts/render.py", story_name,
+                "--video", chk_name, "--frames", f"{f_idx}-{f_end}",
+                "--scale", "0.25", "--no-music", "--no-sfx",
+            ], check=False)
+            chk_path = outdir / chk_name
+            if r_chk.returncode != 0 or not chk_path.exists():
+                issues.append(f"Gagal render titik {lbl} (t={f_idx / r_fps:.1f}s): {(r_chk.stdout or '')[-400:]}")
+            else:
+                is_bad, detail = inspect_media_blank(chk_path)
+                print(f"  Cek {lbl} (t={f_idx / r_fps:.1f}s / frame {f_idx}): {detail}", flush=True)
+                if is_bad:
+                    issues.append(f"Titik {lbl} (detik ke-{f_idx / r_fps:.1f}s / frame {f_idx}): {detail}")
+            chk_path.unlink(missing_ok=True)
+        if issues:
+            return 1, "INSPEKSI VISUAL GAGAL:\n" + "\n".join(issues)
+        return 0, res.stdout or "OK"
 
     if engine == "remotion":
         logs: list[str] = []
@@ -1186,30 +1308,48 @@ def run_validation(
             if r_cek.returncode != 0:
                 return r_cek.returncode, "\n".join(logs)
         entry, comp = detect_remotion_meta(adapter)
-        cmd = ["npx", "remotion", "still", entry, comp, str(outdir / "test_frame.png"), "--frame=0", "--gl=swangle"]
-        if props_path and props_path.exists():
-            cmd.append(f"--props={props_path}")
-        r_still = run_cmd(cmd, check=False)
-        logs.append(r_still.stdout or "")
-        return r_still.returncode, "\n".join(logs)
+        issues = []
+        for pct, lbl in ((0.03, "awal 3%"), (0.35, "tengah 35%"), (0.68, "tengah 68%"), (0.94, "penutup 94%")):
+            f_idx = max(0, min(total_frames - 1, int(total_frames * pct)))
+            png = outdir / f"_chk_{int(pct * 100)}.png"
+            cmd = ["npx", "remotion", "still", entry, comp, str(png), f"--frame={f_idx}", "--gl=swangle"]
+            if props_path and props_path.exists():
+                cmd.append(f"--props={props_path}")
+            r_still = run_cmd(cmd, check=False)
+            logs.append(r_still.stdout or "")
+            if r_still.returncode != 0 or not png.exists():
+                return r_still.returncode or 1, "\n".join(logs)
+            is_bad, detail = inspect_media_blank(png)
+            print(f"  Cek {lbl} (frame {f_idx}): {detail}", flush=True)
+            if is_bad:
+                issues.append(f"Titik {lbl} (frame {f_idx}): {detail}")
+            png.unlink(missing_ok=True)
+        if issues:
+            return 1, "INSPEKSI VISUAL GAGAL:\n" + "\n".join(issues)
+        return 0, "\n".join(logs)
 
-    if engine == "threejs":
-        test_mp4 = outdir / "_val_test.mp4"
-        rc, log = render_threejs_range(story_dir, 0, min(1, total_frames - 1), fps, total_frames, max(240, width // 2), max(240, height // 2), test_mp4)
-        test_mp4.unlink(missing_ok=True)
-        return rc, log
-
-    if engine == "blender":
-        test_mp4 = outdir / "_val_test.mp4"
-        rc, log = render_blender_range(story_dir, 0, 0, fps, total_frames, max(240, width // 2), max(240, height // 2), test_mp4)
-        test_mp4.unlink(missing_ok=True)
-        return rc, log
-
-    if engine == "python":
-        test_mp4 = outdir / "_val_test.mp4"
-        rc, log = render_python_range(story_dir, 0, min(1, total_frames - 1), fps, total_frames, width, height, test_mp4)
-        test_mp4.unlink(missing_ok=True)
-        return rc, log
+    if engine in ("threejs", "blender", "python"):
+        issues = []
+        for pct, lbl in ((0.03, "awal 3%"), (0.45, "tengah 45%"), (0.94, "penutup 94%")):
+            f_idx = max(0, min(total_frames - 1, int(total_frames * pct)))
+            test_mp4 = outdir / f"_val_{int(pct * 100)}.mp4"
+            if engine == "threejs":
+                rc, log = render_threejs_range(story_dir, f_idx, f_idx, fps, total_frames, max(240, width // 2), max(240, height // 2), test_mp4)
+            elif engine == "blender":
+                rc, log = render_blender_range(story_dir, f_idx, f_idx, fps, total_frames, max(240, width // 2), max(240, height // 2), test_mp4)
+            else:
+                rc, log = render_python_range(story_dir, f_idx, f_idx, fps, total_frames, width, height, test_mp4)
+            if rc != 0:
+                test_mp4.unlink(missing_ok=True)
+                return rc, log
+            is_bad, detail = inspect_media_blank(test_mp4)
+            print(f"  Cek {lbl} (frame {f_idx}): {detail}", flush=True)
+            if is_bad:
+                issues.append(f"Titik {lbl} (frame {f_idx}): {detail}")
+            test_mp4.unlink(missing_ok=True)
+        if issues:
+            return 1, "INSPEKSI VISUAL GAGAL:\n" + "\n".join(issues)
+        return 0, "OK"
 
     val_tpl = adapter.get("validate_cmd")
     if val_tpl:
@@ -1230,30 +1370,8 @@ def export_render_plan(
     extra: dict = {}
 
     if engine == "stickman3d":
-        sys.path.insert(0, str(ROOT / "scripts"))
-        sys.path.insert(0, str(ROOT / "hp"))
-        import hp
-        import render
-        from playwright.sync_api import sync_playwright
-
         width, height = int(round(1080 * scale / 2)) * 2, int(round(1920 * scale / 2)) * 2
-        html = render.bundle(story_dir, outdir)
-        srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), functools.partial(render._Quiet, directory=str(html.parent)))
-        threading.Thread(target=srv.serve_forever, daemon=True).start()
-        flags = ["--ignore-gpu-blocklist", "--enable-gpu-rasterization", "--disable-gpu-vsync"] + hp.opsi_chrome()
-        try:
-            with sync_playwright() as pw:
-                browser = pw.chromium.launch(headless=True, args=flags, executable_path=os.environ.get("CHROME") or hp.chrome())
-                try:
-                    page = browser.new_page(viewport={"width": 400, "height": 700})
-                    page.goto(f"{LOCAL_HOST}:{srv.server_address[1]}/{html.name}")
-                    opts = {"width": width, "height": height, "ringan": hp.LINUX, "words": words_data["words"], "voiceEnd": words_data["end"]}
-                    info = page.evaluate("async o => { await C.ready; return C.init(o); }", opts)
-                finally:
-                    browser.close()
-        finally:
-            srv.shutdown()
-
+        info = probe_stickman_info(story_dir, words_data, scale=scale)
         total_frames, fps = int(info["frames"]), float(info["fps"])
         duration = total_frames / fps
         if info.get("sounds") or (story_dir / "fx.wav").exists():
@@ -1480,17 +1598,19 @@ def run_prepare() -> None:
 
     check_status, last_check_log = "BELUM DICEK", ""
     for attempt in range(max_revisi + 1):
-        print(f"=== Validasi [{engine}/{mode_validasi}] (Percobaan {attempt + 1}/{max_revisi + 1}) ===", flush=True)
-        rc, last_check_log = run_validation(adapter, story_name, story_dir, mode_validasi, props_path, fps_input, width, height, total_frames_est)
+        print(f"=== Validasi + Cek Anti-Layar-Putih [{engine}/{mode_validasi}] (Percobaan {attempt + 1}/{max_revisi + 1}) ===", flush=True)
+        rc, last_check_log = run_validation(
+            adapter, story_name, story_dir, sync_paths, mode_validasi, props_path, fps_input, width, height, total_frames_est, words_data
+        )
         if rc == 0:
-            check_status = f"PASS ({mode_validasi})"
+            check_status = f"PASS + Visual 6-Titik OK ({mode_validasi})"
             break
         check_status = f"WARN (code {rc})"
         if attempt < max_revisi:
             patched = fix_story_code(client, types, text_model, story_dir, sync_paths, last_check_log, words_data, exports_summary)
             sync_paths = sorted(set(sync_paths + write_generated_files(patched, story_dir, adapter)))
         elif rc != 2:
-            raise RuntimeError("Validasi/build gagal setelah perbaikan otomatis:\n" + last_check_log[-4000:])
+            raise RuntimeError("Validasi/inspeksi visual gagal setelah perbaikan otomatis:\n" + last_check_log[-4000:])
 
     if (story_dir / "suara.py").exists() and (ROOT / "scripts" / "bangku.py").exists():
         run_cmd([sys.executable, "-u", "scripts/bangku.py", str(story_dir)], check=False)
@@ -1644,7 +1764,7 @@ def run_merge() -> None:
         f"- **Server Paralel:** {len(part_files)} runner",
         f"- **Total Frame:** {plan['total_frames']} frame ({duration:.2f} detik @ {plan['fps']} fps)",
         f"- **Sinkronisasi Suara:** `{words_src}`",
-        f"- **Validasi:** {plan.get('check_status', '-')}",
+        f"- **Validasi & Cek Visual:** {plan.get('check_status', '-')}",
         f"- **Video Final:** `{story_name}.mp4` langsung tersedia di **GitHub Releases** (tanpa ZIP)",
         "",
         "### Naskah Bertag (TTS)", "```text", naskah_tts, "```",
